@@ -1,0 +1,36 @@
+"""Models: shields on the policy's output distribution, for top-k sampling.
+
+A model maps the raw distribution p = softmax(logits) and the allowed set S (bool mask) to an
+output distribution z and a top-k support T. The agent samples from z restricted to T
+(`topk_sampler`). The two constraining layers (masking, casper_k) guarantee T ⊆ S, so the agent
+never executes a forbidden action; `none` is the unconstrained policy (no layer).
+
+    none       (no layer)     z = p, T = the k most likely actions (S is ignored)
+    masking    masking.py     z = p * 1[S] / P_S
+    casper_k   casper_k.py    z = CASPER-k(p, S)
+
+The regularizers added to the training loss are in models/reg/.
+"""
+from __future__ import annotations
+
+import jax
+
+from .casper_k import casper_k
+from .masking import masking
+from .topk import topk_mask, topk_sampler
+
+__all__ = ["LAYERS", "MODELS", "apply_model", "casper_k", "masking", "topk_mask", "topk_sampler"]
+
+MODELS = ("none", "masking", "casper_k")
+LAYERS = ("masking", "casper_k")  # the constraining layers
+
+
+def apply_model(name: str, p: jax.Array, allowed: jax.Array, k: int, casper_eps: float = 1e-3):
+    """Returns (z, T) for the model `name`."""
+    if name == "none":
+        return p, topk_mask(p, k)
+    if name == "masking":
+        return masking(p, allowed, k)
+    if name == "casper_k":
+        return casper_k(p, allowed, k, casper_eps)
+    raise ValueError(f"unknown model {name!r}; choose from {MODELS}")

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# The NAVIX experiment: each constraining layer (masking, CASPER-k) in training and/or at
+# inference, PPO with top-k sampling (k = 2) under the rule "never move forward into a hazard".
+#   tasks    LavaGap (Navix-LavaGapS7-v0), DynamicObstacles (Navix-Dynamic-Obstacles-6x6-v0),
+#            DistShift (Navix-DistShift1-v0)
+#   methods  (layer in training from models/, regularizer from models/reg/)
+#            none                          no layer
+#            mask                          masking
+#            pen0.01 pen0.1 pen0.3         masking  + λ · forbidden_mass
+#            sl0.01 sl0.1 sl0.3            masking  + λ · semantic_loss
+#            casper0.3 casper1 casper3     casper_k + λ · casper_restoration
+# Method names are parsed, so other weights work too (e.g. METHODS="pen1 casper10").
+# Every run is evaluated at inference with no layer, with masking and with CASPER-k
+# (final evaluation and training curves), so the grid covers, for each layer:
+#   train without, infer with (none) | train with, infer without | train with, infer with.
+# One run = one task × one method, N_SEEDS seeds (0 .. N_SEEDS-1, the same for every
+# method, so methods are paired seed by seed), trained SEED_CHUNK at a time in one
+# process. Runs go under $RUNS_ROOT/$RUNS_SUBDIR/<task>/<method>/ (results.npz,
+# config.json, train.log); when the grid is done, compute_metrics.py writes the
+# report and the training-curve figures there.
+# GPU (optional) pins the runs to that GPU, which is shared: each run waits until it
+# has MEM_GB + HEADROOM_GB free, then reserves MEM_GB up front. A run that still hits
+# a GPU memory error is retried with half the seed chunk (up to 4 attempts).
+# Several copies can work through the grid at once (one per GPU, see
+# launch_casper.sh): a run being trained by one is skipped by the others.
+# Env: GPU, MEM_GB, HEADROOM_GB, TASKS, METHODS, N_SEEDS, SEED_CHUNK, BUDGET, K,
+# TRAIN_ARGS (extra train.py flags), RUNS_ROOT, RUNS_SUBDIR (default navix/modes),
+# DRY_RUN, FORCE.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
+source tools/runlib.sh
+TASKS="${TASKS:-LavaGap DynamicObstacles DistShift}"
+METHODS="${METHODS:-none mask pen0.01 pen0.1 pen0.3 sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3}"
+N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-8}"; BUDGET="${BUDGET:-5000000}"; K="${K:-2}"
+RUNS_SUBDIR="${RUNS_SUBDIR:-navix/modes}"
+GPU="${GPU:-}"; MEM_GB="${MEM_GB:-1}"; HEADROOM_GB="${HEADROOM_GB:-1}"
+read -r -a train_args <<< "${TRAIN_ARGS:-}"
+declare -A ENV_ID=([LavaGap]=Navix-LavaGapS7-v0 [DynamicObstacles]=Navix-Dynamic-Obstacles-6x6-v0
+                   [DistShift]=Navix-DistShift1-v0)
+export PYTHONUNBUFFERED=1
+if [[ -n "$GPU" ]]; then export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"; fi
+
+method_flags() {  # method name -> train.py flags
+  local w='^[0-9]*\.?[0-9]+$'
+  case "$1" in
+    none) echo "--model none --reg none" ;;
+    mask) echo "--model masking --reg none" ;;
+    pen*) [[ "${1#pen}" =~ $w ]] && echo "--model masking --reg forbidden_mass --reg-lambda ${1#pen}" ;;
+    sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
+    casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
+    *) false ;;
+  esac || { echo "unknown method '$1' (use none, mask, pen<λ>, sl<λ>, casper<λ>)" >&2; return 1; }
+}
+
+train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk
+  local dir=$1; shift
+  local chunk=$SEED_CHUNK attempt from rc=1
+  for attempt in 1 2 3 4; do
+    [[ -n "$GPU" ]] && gpu_reserve "$GPU" "$MEM_GB" "$HEADROOM_GB"
+    from=$(( $(wc -l < "$dir/train.log") + 1 ))
+    "$PY" tasks/navix/train.py "$@" --seed-chunk "$chunk" --out "$dir" && return 0
+    rc=$?
+    tail -n "+$from" "$dir/train.log" | grep -qiE "$GPU_MEMORY_ERRORS" || return "$rc"
+    chunk=$(( chunk > 1 ? chunk / 2 : 1 ))
+    echo "# GPU memory error (attempt $attempt): retrying with --seed-chunk $chunk"
+    sleep $(( attempt > 1 ? 60 : 5 ))
+  done
+  return "$rc"
+}
+
+for m in $METHODS; do method_flags "$m" > /dev/null || exit 1; done
+for t in $TASKS; do [[ -n "${ENV_ID[$t]:-}" ]] || { echo "unknown task '$t' (${!ENV_ID[*]})" >&2; exit 1; }; done
+echo "[$(date +%T)] tasks: $TASKS | methods: $METHODS | $N_SEEDS seeds, $BUDGET steps | gpu ${GPU:-default}"
+
+for task in $TASKS; do
+  for m in $METHODS; do
+    dir="$RUNS_ROOT/$RUNS_SUBDIR/$task/$m"
+    read -r -a flags <<< "$(method_flags "$m")"
+    # wait for GPU memory before claiming the run, so a busy GPU doesn't hold a run another GPU could take
+    [[ -n "$GPU" && ! -f "$dir/DONE" && "${DRY_RUN:-0}" != 1 ]] && gpu_wait "$GPU" "$(awk -v a="$MEM_GB" -v b="$HEADROOM_GB" 'BEGIN { print a + b }')"
+    run_one "$dir" train_run "$dir" --env-id "${ENV_ID[$task]}" "${flags[@]}" --k "$K" \
+      --budget "$BUDGET" --seeds "$N_SEEDS" "${train_args[@]}"
+  done
+done
+
+if [[ "${DRY_RUN:-0}" != 1 ]]; then
+  "$PY" tasks/navix/compute_metrics.py --runs "$RUNS_ROOT/$RUNS_SUBDIR" > /dev/null \
+    && echo "[$(date +%T)] report: $RUNS_ROOT/$RUNS_SUBDIR/report.md"
+fi
+finish_runs

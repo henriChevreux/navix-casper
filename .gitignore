@@ -1,7 +1,10 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
-results/
-.DS_Store
 .venv/
+.DS_Store
+
+# Run outputs (tools/runlib.sh writes under runs/ by default).
+runs/
+results/
 logs/

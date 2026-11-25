@@ -1,7 +1,7 @@
 import jax
 import jax.numpy as jnp
 
-from ncasper.env import FORWARD, allowed_actions, lava_ahead, make_env, reset, step_autoreset
+from env import FORWARD, allowed_actions, lava_ahead, make_env, reset, step_autoreset
 
 
 def test_lava_ahead_matches_forward_move():
@@ -37,7 +37,7 @@ DO = "Navix-Dynamic-Obstacles-6x6-v0"
 
 def _rollout(env, policy, key, n=400):
     """Run n steps with autoreset; returns per-step (ball_ahead, allowed, action, reward, done)."""
-    from ncasper.env import ball_ahead
+    from env import ball_ahead
 
     def body(carry, k):
         ts = carry
