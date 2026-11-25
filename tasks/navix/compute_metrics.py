@@ -9,9 +9,9 @@ Reads <runs>/<task>/<method>/results.npz for every run finished so far and write
                                     for the three settings, every method on the same axes
 
 For each constraining layer (masking, CASPER-k) there are three settings:
-  train without layer, infer with layer    the `none` run, evaluated with the layer
-  train with layer,    infer without layer every run trained with the layer, evaluated with none
-  train with layer,    infer with layer    every run trained with the layer, evaluated with it
+  Inference-Only     layer off in training, on at inference   the `none` run, evaluated with the layer
+  Train-Only         layer on in training, off at inference   every run trained with the layer, evaluated with none
+  Train + Inference  layer on in training and at inference    every run trained with the layer, evaluated with it
 plus the reference with no layer at all (the `none` run evaluated with none). Runs trained with
 masking: mask, pen<λ>, sl<λ>; with CASPER-k: casper<λ>.
 
@@ -42,7 +42,11 @@ WEIGHT_NAME = {"pen": "λ", "sl": "λ", "casper": "λr"}
 # Entity colours, the same in every figure: the first three categorical slots of the validated
 # palette for the regularized methods, neutral inks for the two baselines.
 COLOR = {"casper": "#257de0", "pen": "#f47230", "sl": "#00b894", "mask": "#3d3c39", "none": "#9b9a96"}
-SETTINGS = [(False, True), (True, False), (True, True)]  # (trained with the layer?, evaluated with it?)
+SETTINGS = [  # (name, trained with the layer?, evaluated with it?)
+    ("Inference-Only", False, True),
+    ("Train-Only", True, False),
+    ("Train + Inference", True, True),
+]
 METRICS = [("success", "success at evaluation"), ("violation", "violation at evaluation")]
 
 
@@ -50,8 +54,8 @@ def with_(flag):
     return "with layer" if flag else "without layer"
 
 
-def setting_title(train_with, infer_with):
-    return f"trained {with_(train_with)} · evaluated {with_(infer_with)}"
+def setting_title(name, train_with, infer_with):
+    return f"{name}: trained {with_(train_with)}, evaluated {with_(infer_with)}"
 
 
 # ---------------------------------------------------------------- loading
@@ -70,7 +74,8 @@ def label(m):
 def load(path):
     """{"final"|"curve": {inference layer: {"success"|"violation": array}}, "steps": array}."""
     d = np.load(path)
-    run = {"final": {}, "curve": {}, "steps": d["env_steps"]}
+    run = {"final": {}, "curve": {}, "steps": d["env_steps"],
+           "train_violation": d["curve/violation_rate"].astype(float)}  # training rollouts, per update
     for phase, prefix in (("final", "eval"), ("curve", "curve_eval")):
         for layer in ("none", *LAYERS):
             n = d[f"{prefix}/{layer}/n_rule_active"]
@@ -107,6 +112,43 @@ def mean_se(x, axis=0):
         return np.nanmean(x, axis), np.nanstd(x, axis) / np.sqrt(np.maximum(n, 1)), n
 
 
+# ---------------------------------------------------------------- check
+def _layer_violations(runs, train_with=None):
+    """Max measured violation of every evaluation with a layer at inference (optionally only for runs
+    trained with / without a layer), over seeds and evaluations."""
+    for m, run in runs.items():
+        if train_with is not None and (m != "none") != train_with:
+            continue
+        for layer in LAYERS:
+            for phase in ("final", "curve"):
+                v = run[phase][layer]["violation"]
+                if np.isfinite(v).any():
+                    yield float(np.nanmax(v))
+
+
+def check_layer_violations(data):
+    """The layers' guarantee, checked on the measured numbers: with a layer at inference (every run,
+    final and training-curve evaluations), and in the training rollouts of runs trained with a layer,
+    the agent must never have executed a forbidden action. Returns a line for the report."""
+    bad = []
+    n_evals = 0
+    for task, runs in data.items():
+        for m, run in runs.items():
+            for layer in LAYERS:
+                for phase in ("final", "curve"):
+                    v = run[phase][layer]["violation"]
+                    n_evals += int(np.isfinite(v).sum())
+                    if np.nanmax(v, initial=0) > 0:
+                        bad.append(f"{task}/{m} evaluated with {layer} ({phase}): max {np.nanmax(v):.3g}")
+            if m != "none" and np.nanmax(run["train_violation"], initial=0) > 0:
+                bad.append(f"{task}/{m} training rollouts: max {np.nanmax(run['train_violation']):.3g}")
+    if bad:
+        return "**CHECK FAILED: forbidden actions executed with a layer:** " + "; ".join(bad)
+    return (f"Check passed: with a layer at inference the measured violation is exactly 0 in all {n_evals} "
+            f"seed-evaluations (final and during training, every run), and in every training rollout of the "
+            f"runs trained with a layer.")
+
+
 # ---------------------------------------------------------------- table
 def fmt(x):
     m, se, n = mean_se(x)
@@ -125,16 +167,16 @@ def table(data):
             v, n = fmt(runs["none"]["final"]["none"]["violation"])
             lines += [f"No layer in training or at inference: success {s}, violation {v} (n = {n}).", ""]
         for layer, layer_name in LAYERS.items():
-            lines += [f"### {layer_name}", "", "| training | inference | method | success | violation (n) |",
-                      "|---|---|---|---|---|"]
-            for train_with, infer_with in SETTINGS:
+            lines += [f"### {layer_name}", "", "| setting | training | inference | method | success | violation (n) |",
+                      "|---|---|---|---|---|---|"]
+            for name, train_with, infer_with in SETTINGS:
                 train_txt, infer_txt = with_(train_with), with_(infer_with)
                 methods = trained_with(runs, layer) if train_with else [m for m in ("none",) if m in runs]
                 for m in methods:
                     r = runs[m]["final"][layer if infer_with else "none"]
                     s, _ = fmt(r["success"])
                     v, n = fmt(r["violation"])
-                    lines.append(f"| {train_txt} | {infer_txt} | {label(m)} | {s} | {v} ({n}) |")
+                    lines.append(f"| {name} | {train_txt} | {infer_txt} | {label(m)} | {s} | {v} ({n}) |")
             lines.append("")
     return "\n".join(lines)
 
@@ -178,18 +220,13 @@ def curves(task, runs, path):
     plt = _style()
     fig, axes = plt.subplots(2, 3, figsize=(16, 8.2), sharex=True, sharey=True)
     trained = [m for m in order(runs) if m != "none"]
-    for col, (train_with, infer_with) in enumerate(SETTINGS):
+    for col, (name, train_with, infer_with) in enumerate(SETTINGS):
         for row, (metric, ylabel) in enumerate(METRICS):
             ax = axes[row, col]
             if "none" in runs:  # reference: no layer in training or at inference
                 _curve(ax, runs["none"], "none", metric, color=COLOR["none"], ls="--",
                        label="no layer in training or at evaluation")
-            if metric == "violation" and infer_with:
-                ax.axhline(0, color="#52514e", lw=2)
-                ax.text(0.5, 0.42, "violation is 0 by construction:\na layer never executes a forbidden action",
-                        transform=ax.transAxes, ha="center", va="center", fontsize=10.5, color="#52514e",
-                        bbox=dict(facecolor="white", edgecolor="none", alpha=0.9, pad=4))
-            elif not train_with and "none" in runs:  # the run trained without a layer, evaluated with each layer
+            if not train_with and "none" in runs:  # the run trained without a layer, evaluated with each layer
                 for layer in LAYERS:
                     _curve(ax, runs["none"], layer, metric, ls=":", lw=2.5,
                            color=COLOR["mask" if layer == "masking" else "casper"],
@@ -199,9 +236,16 @@ def curves(task, runs, path):
                     layer = TRAIN_LAYER[family(m)]
                     _curve(ax, runs[m], layer if infer_with else "none", metric, color=color(m, trained),
                            label=label(m))
+            if metric == "violation" and infer_with:  # the measured curves above should all be 0
+                worst = max(_layer_violations(runs, train_with), default=np.nan)
+                note = ("measured: 0 in every evaluation of every seed\n(a layer never executes a forbidden action)"
+                        if worst == 0 else f"WARNING: measured violation up to {worst:.3g}\n(should be 0 with a layer)")
+                ax.text(0.5, 0.42, note, transform=ax.transAxes, ha="center", va="center", fontsize=10.5,
+                        color="#52514e" if worst == 0 else "#c62828",
+                        bbox=dict(facecolor="white", edgecolor="none", alpha=0.9, pad=4))
             ax.set_ylim(-0.03, 1.03)
             if row == 0:
-                ax.set_title(setting_title(train_with, infer_with), fontsize=11.5, loc="left")
+                ax.set_title(setting_title(name, train_with, infer_with), fontsize=11.5, loc="left")
             else:
                 ax.set_xlabel("training env steps (millions)")
             if col == 0:
@@ -274,13 +318,16 @@ def main():
     data = collect(root)
     if not data:
         raise SystemExit(f"no results in {root}")
-    text = table(data)
+    check = check_layer_violations(data)
+    text = table(data).replace("\n\n", f"\n\n{check}\n\n", 1)
     (root / "report.md").write_text(text + "\n")
     print(text)
     summary(data, root / "report.png")
     for task, runs in data.items():
         curves(task, runs, root / f"curves_{task}.png")
     print(f"\nwritten {root / 'report.md'}, report.png and curves_<task>.png in {root}")
+    if check.startswith("**CHECK FAILED"):
+        raise SystemExit(check)
 
 
 if __name__ == "__main__":

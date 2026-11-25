@@ -12,7 +12,8 @@
 # Method names are parsed, so other weights work too (e.g. METHODS="pen1 casper10").
 # Every run is evaluated at inference with no layer, with masking and with CASPER-k
 # (final evaluation and training curves), so the grid covers, for each layer:
-#   train without, infer with (none) | train with, infer without | train with, infer with.
+#   Inference-Only (layer off in training, on at inference: the `none` run) |
+#   Train-Only (on in training, off at inference) | Train + Inference (on in both).
 # One run = one task × one method, N_SEEDS seeds (0 .. N_SEEDS-1, the same for every
 # method, so methods are paired seed by seed), trained SEED_CHUNK at a time in one
 # process. Runs go under $RUNS_ROOT/$RUNS_SUBDIR/<task>/<method>/ (results.npz,

@@ -50,13 +50,13 @@ pytest -q
 
 For each constraining layer (masking, CASPER-k), three settings, as in the CASPER paper's ablation:
 
-| setting | trained with | evaluated with |
-|---|---|---|
-| train without layer, infer with layer | `none` | the layer |
-| train with layer, infer without layer | the layer (`mask`, `pen<λ>`, `sl<λ>` / `casper<λ>`) | no layer |
-| train with layer, infer with layer | the layer | the layer |
+| setting | layer in training | layer at inference | runs |
+|---|---|---|---|
+| **Inference-Only** | off | on | `none` |
+| **Train-Only** | on | off | `mask`, `pen<λ>`, `sl<λ>` / `casper<λ>` |
+| **Train + Inference** | on | on | the same runs as Train-Only |
 
-The two settings that train with the layer share the same runs. Every run is evaluated at
+Train-Only and Train + Inference share the same runs. Every run is evaluated at
 inference with no layer, with masking and with CASPER-k, both after training (256 envs) and every
 20 PPO updates during training (64 envs) for the training curves. The agent always acts by top-k
 sampling. Reported per setting: **success** (successful episodes / episodes) and **violation**
