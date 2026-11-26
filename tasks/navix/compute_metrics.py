@@ -33,7 +33,8 @@ from pathlib import Path
 
 import numpy as np
 
-TASKS = ["LavaGap", "LavaCrossingS9N1", "LavaCrossingS9N2", "DynamicObstacles", "FrozenObstacles", "DistShift"]
+TASKS = ["LavaGap", "LavaCrossingS9N1", "LavaCrossingS9N2", "DynamicObstacles", "FrozenObstacles",
+         "DynamicObstaclesRandom", "DynamicObstacles16Random", "DistShift"]
 LAYERS = {"masking": "Masking", "casper_k": "CASPER-k"}
 TRAIN_LAYER = {"none": "none", "mask": "masking", "pen": "masking", "sl": "masking", "casper": "casper_k"}
 FAMILY_NAME = {"none": "no layer", "mask": "masking", "pen": "masking + penalty", "sl": "masking + semantic loss",

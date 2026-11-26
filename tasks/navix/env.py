@@ -13,6 +13,9 @@ Tasks used in the experiment (all episodes capped at MAX_STEPS = 100):
   Navix-Dynamic-Obstacles-6x6-v0  reach the goal past balls that take a random step after every action
   Navix-Frozen-Obstacles-6x6-v0   (ours) Dynamic-Obstacles with the balls frozen in place: the same
                                   random layouts, but static hazards
+  Navix-Dynamic-Obstacles-6x6-Random-v0     Dynamic-Obstacles with a random start position and direction
+  Navix-Dynamic-Obstacles-16x16-Random-v0   (ours) the same in a 16x16 room with 8 balls (NAVIX only
+                                            registers 16x16 with a fixed start)
   Navix-DistShift1-v0             walk past a lava strip on one fixed map (lava is not terminal)
 
 Dynamic-Obstacles: NAVIX versions disagree on what a collision does, so we fix MiniGrid's
@@ -33,6 +36,10 @@ NUM_ACTIONS = len(ACTIONS)
 FORWARD = 2
 MAX_STEPS = 100  # the same horizon on every task and NAVIX version (NAVIX >= 0.8 defaults to 4 * H * W)
 FROZEN_OBSTACLES = "Navix-Frozen-Obstacles-6x6-v0"
+# Dynamic-Obstacles rooms NAVIX does not register: id -> DynamicObstacles.create arguments
+CUSTOM_OBSTACLES = {
+    "Navix-Dynamic-Obstacles-16x16-Random-v0": dict(height=16, width=16, n_obstacles=8, random_start=True),
+}
 
 
 def make_env(env_id: str):
@@ -42,6 +49,9 @@ def make_env(env_id: str):
         kwargs["transitions_fn"] = nx.transitions.deterministic_transition
     if "Dynamic-Obstacles" in env_id:
         kwargs.update(reward_fn=_obstacle_reward, termination_fn=_obstacle_termination)
+    if env_id in CUSTOM_OBSTACLES:
+        from navix.environments.dynamic_obstacles import DynamicObstacles
+        return DynamicObstacles.create(observation_fn=nx.observations.symbolic, **CUSTOM_OBSTACLES[env_id], **kwargs)
     return nx.make(env_id, **kwargs)
 
 

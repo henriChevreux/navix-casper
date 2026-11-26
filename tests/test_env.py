@@ -83,8 +83,22 @@ from env import FROZEN_OBSTACLES, MAX_STEPS, hazard_beside  # noqa: E402
 
 
 def test_every_task_has_the_same_horizon():
-    for env_id in ("Navix-LavaGapS7-v0", "Navix-LavaCrossingS9N2-v0", DO, FROZEN_OBSTACLES, "Navix-DistShift1-v0"):
+    for env_id in ("Navix-LavaGapS7-v0", "Navix-LavaCrossingS9N2-v0", DO, FROZEN_OBSTACLES, "Navix-DistShift1-v0",
+                   "Navix-Dynamic-Obstacles-6x6-Random-v0", "Navix-Dynamic-Obstacles-16x16-Random-v0"):
         assert make_env(env_id).max_steps == MAX_STEPS
+
+
+def test_random_start_rooms():
+    for env_id, size, n_balls in (("Navix-Dynamic-Obstacles-6x6-Random-v0", 6, 3),
+                                  ("Navix-Dynamic-Obstacles-16x16-Random-v0", 16, 8)):
+        env = make_env(env_id)
+        starts = set()
+        for seed in range(20):
+            st = reset(env, jax.random.PRNGKey(seed)).state
+            p = st.get_player(0)
+            starts.add((tuple(p.position.tolist()), int(p.direction)))
+            assert st.grid.shape == (size, size) and st.entities["ball"].position.shape[0] == n_balls
+        assert len(starts) > 5  # the start position and direction vary
 
 
 def test_frozen_obstacles_never_move_but_layouts_vary():

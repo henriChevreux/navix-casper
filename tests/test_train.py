@@ -6,7 +6,8 @@ import pytest
 from train import INFERENCE, RATES, Config, make_train
 
 TASKS = ["Navix-LavaGapS7-v0", "Navix-LavaCrossingS9N1-v0", "Navix-LavaCrossingS9N2-v0",
-         "Navix-Dynamic-Obstacles-6x6-v0", "Navix-Frozen-Obstacles-6x6-v0", "Navix-DistShift1-v0"]
+         "Navix-Dynamic-Obstacles-6x6-v0", "Navix-Frozen-Obstacles-6x6-v0", "Navix-DistShift1-v0",
+         "Navix-Dynamic-Obstacles-6x6-Random-v0", "Navix-Dynamic-Obstacles-16x16-Random-v0"]
 METHODS = [("none", "none"), ("masking", "none"), ("masking", "forbidden_mass"), ("masking", "semantic_loss"),
            ("casper_k", "casper_restoration")]
 
