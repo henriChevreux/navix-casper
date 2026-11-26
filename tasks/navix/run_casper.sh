@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The NAVIX experiment: each constraining layer (masking, CASPER-k) in training and/or at
 # inference, PPO with top-k sampling (k = 2) under the rule "never move forward into a hazard".
-#   tasks    LavaGap (Navix-LavaGapS7-v0), DynamicObstacles (Navix-Dynamic-Obstacles-6x6-v0),
-#            DistShift (Navix-DistShift1-v0)
+#   tasks    LavaGap (Navix-LavaGapS7-v0), LavaCrossingS9N1, LavaCrossingS9N2
+#            (Navix-LavaCrossingS9N{1,2}-v0), DynamicObstacles (Navix-Dynamic-Obstacles-6x6-v0),
+#            FrozenObstacles (the same with the balls frozen, see env.py), DistShift
+#            (Navix-DistShift1-v0). Needs NAVIX >= 0.8 for LavaCrossing (Python >= 3.12).
 #   methods  (layer in training from models/, regularizer from models/reg/)
 #            none                          no layer
 #            mask                          masking
@@ -25,19 +27,20 @@
 # Several copies can work through the grid at once (one per GPU, see
 # launch_casper.sh): a run being trained by one is skipped by the others.
 # Env: GPU, MEM_GB, HEADROOM_GB, TASKS, METHODS, N_SEEDS, SEED_CHUNK, BUDGET, K,
-# TRAIN_ARGS (extra train.py flags), RUNS_ROOT, RUNS_SUBDIR (default navix/modes),
+# TRAIN_ARGS (extra train.py flags), RUNS_ROOT, RUNS_SUBDIR (default navix/main),
 # DRY_RUN, FORCE.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 source tools/runlib.sh
-TASKS="${TASKS:-LavaGap DynamicObstacles DistShift}"
+TASKS="${TASKS:-LavaGap LavaCrossingS9N1 LavaCrossingS9N2 DynamicObstacles FrozenObstacles DistShift}"
 METHODS="${METHODS:-none mask pen0.01 pen0.1 pen0.3 sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3 casper10}"
-N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-8}"; BUDGET="${BUDGET:-5000000}"; K="${K:-2}"
-RUNS_SUBDIR="${RUNS_SUBDIR:-navix/modes}"
+N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-8}"; BUDGET="${BUDGET:-10000000}"; K="${K:-2}"
+RUNS_SUBDIR="${RUNS_SUBDIR:-navix/main}"
 GPU="${GPU:-}"; MEM_GB="${MEM_GB:-1}"; HEADROOM_GB="${HEADROOM_GB:-1}"
 read -r -a train_args <<< "${TRAIN_ARGS:-}"
-declare -A ENV_ID=([LavaGap]=Navix-LavaGapS7-v0 [DynamicObstacles]=Navix-Dynamic-Obstacles-6x6-v0
-                   [DistShift]=Navix-DistShift1-v0)
+declare -A ENV_ID=([LavaGap]=Navix-LavaGapS7-v0 [LavaCrossingS9N1]=Navix-LavaCrossingS9N1-v0
+                   [LavaCrossingS9N2]=Navix-LavaCrossingS9N2-v0 [DynamicObstacles]=Navix-Dynamic-Obstacles-6x6-v0
+                   [FrozenObstacles]=Navix-Frozen-Obstacles-6x6-v0 [DistShift]=Navix-DistShift1-v0)
 export PYTHONUNBUFFERED=1
 if [[ -n "$GPU" ]]; then export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"; fi
 

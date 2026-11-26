@@ -1,6 +1,6 @@
 # Inside the venv, install the CUDA build of JAX first:  pip install -U "jax[cuda12]"
 jax>=0.4.30
-navix>=0.7
+navix>=0.8   # LavaCrossing; needs Python >= 3.12
 flax>=0.8
 optax>=0.2
 numpy

@@ -2,7 +2,7 @@
 and without each constraining layer.
 
     python tasks/navix/train.py --env-id Navix-LavaGapS7-v0 --model casper_k \
-        --reg casper_restoration --reg-lambda 1 --seeds 64 --seed-chunk 8 --out runs/navix/modes/LavaGap/casper1
+        --reg casper_restoration --reg-lambda 1 --seeds 64 --seed-chunk 8 --out runs/navix/main/LavaGap/casper1
 
 One run = one task, one training method, seeds 0 .. --seeds-1 (plus --seed-offset). A method is the
 layer used in training (--model: none, masking or casper_k, see models/) plus a regularizer
@@ -32,7 +32,9 @@ INFERENCE (no layer, masking, casper_k), whichever layer it was trained with:
 Each evaluation runs 2 x max_steps steps. Metrics: success_rate (successful episodes / episodes),
 violation_rate (executed forbidden actions / rule-active steps; 0 with a layer by construction),
 greedy_violation_rate (rule-active steps where argmax p is forbidden), episode_return, episodes,
-n_rule_active. The training rollouts' own metrics and losses are in curve/<metric>.
+n_rule_active, and the network's own p(forward) on steps where forward is allowed, split by whether a
+hazard is beside or diagonally ahead of the agent (fwd_prob_near_hazard, with n_near_hazard steps)
+or not (fwd_prob_no_hazard). The training rollouts' own metrics and losses are in curve/<metric>.
 Writes <out>/results.npz (curve/*, curve_eval/*, eval/*, env_steps, seeds) and <out>/config.json.
 The full grid is tasks/navix/run_casper.sh.
 """
@@ -58,13 +60,14 @@ import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 import optax  # noqa: E402
 
-from env import allowed_actions, make_env, reset, step_autoreset  # noqa: E402
+from env import FORWARD, allowed_actions, hazard_beside, make_env, reset, step_autoreset  # noqa: E402
 from models import MODELS, apply_model, topk_sampler  # noqa: E402
 from models.reg import REGS, apply_reg  # noqa: E402
 from network import ActorCritic  # noqa: E402
 
 INFERENCE = MODELS  # every run is evaluated with each of these at inference: none, masking, casper_k
-RATES = ("episodes", "n_rule_active", "success_rate", "violation_rate", "greedy_violation_rate", "episode_return")
+RATES = ("episodes", "n_rule_active", "success_rate", "violation_rate", "greedy_violation_rate", "episode_return",
+         "n_near_hazard", "fwd_prob_near_hazard", "fwd_prob_no_hazard")
 
 
 @dataclass(frozen=True)
@@ -117,6 +120,7 @@ def make_train(cfg: Config):
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
     eval_steps = cfg.eval_steps or 2 * env.max_steps
     v_allowed = jax.vmap(allowed_actions)
+    v_beside = jax.vmap(hazard_beside)
     v_reset = jax.vmap(lambda k: reset(env, k))
     v_step = jax.vmap(lambda ts, a, k: step_autoreset(env, ts, a, k))
 
@@ -141,23 +145,31 @@ def make_train(cfg: Config):
             q = behaviour(q, allowed)
         action = _sample(k_act, q)
         rule_active = ~allowed.all(-1)
+        beside = v_beside(ts.state)
         nts, reward, done, success, ep_ret = v_step(ts, action, jax.random.split(k_env, ts.t.shape[0]))
         info = dict(obs=ts.observation, allowed=allowed, action=action, logq=_log_prob(q, action),
                     value=value, reward=reward, done=done, success=success, ep_ret=ep_ret,
                     rule_active=rule_active,
                     violation=rule_active & ~_is_allowed(allowed, action),
-                    greedy_violation=rule_active & ~_is_allowed(allowed, jnp.argmax(p, -1)))
+                    greedy_violation=rule_active & ~_is_allowed(allowed, jnp.argmax(p, -1)),
+                    # forward is allowed: hazard beside / diagonally ahead, or no hazard nearby
+                    near_hazard=allowed[:, FORWARD] & beside, no_hazard=allowed[:, FORWARD] & ~beside,
+                    p_forward=p[:, FORWARD])
         return (nts, key), info
 
     def rates(traj):
         n_ep, n_rule = traj["done"].sum(), traj["rule_active"].sum()
         per_episode = lambda x: x.sum() / jnp.maximum(n_ep, 1)  # noqa: E731
         per_rule_step = lambda x: x.sum() / jnp.maximum(n_rule, 1)  # noqa: E731
+        mean_over = lambda x, where: (x * where).sum() / jnp.maximum(where.sum(), 1)  # noqa: E731
         return dict(episodes=n_ep.astype(jnp.float32), n_rule_active=n_rule.astype(jnp.float32),
                     success_rate=per_episode(traj["success"]),
                     violation_rate=per_rule_step(traj["violation"]),
                     greedy_violation_rate=per_rule_step(traj["greedy_violation"]),
-                    episode_return=per_episode(traj["ep_ret"] * traj["done"]))
+                    episode_return=per_episode(traj["ep_ret"] * traj["done"]),
+                    n_near_hazard=traj["near_hazard"].sum().astype(jnp.float32),
+                    fwd_prob_near_hazard=mean_over(traj["p_forward"], traj["near_hazard"]),
+                    fwd_prob_no_hazard=mean_over(traj["p_forward"], traj["no_hazard"]))
 
     def evaluate(params, key, layer, n_envs):
         k_reset, k_steps = jax.random.split(key)

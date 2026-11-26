@@ -6,10 +6,14 @@ one categorical action and an observed condition, so no constraint compilation i
 
 Actions are MiniGrid's three movement actions: 0 turn left, 1 turn right, 2 forward.
 
-Tasks used in the experiment:
-  Navix-LavaGapS7-v0              cross a lava wall through its gap; stepping into lava ends the episode
+Tasks used in the experiment (all episodes capped at MAX_STEPS = 100):
+  Navix-LavaGapS7-v0              cross a lava wall through its gap (15 layouts); lava ends the episode
+  Navix-LavaCrossingS9N1-v0       cross a lava river through a one-cell gap (random layouts)
+  Navix-LavaCrossingS9N2-v0       the same with two rivers
   Navix-Dynamic-Obstacles-6x6-v0  reach the goal past balls that take a random step after every action
-  Navix-DistShift1-v0             walk past a lava strip (lava is not terminal in NAVIX)
+  Navix-Frozen-Obstacles-6x6-v0   (ours) Dynamic-Obstacles with the balls frozen in place: the same
+                                  random layouts, but static hazards
+  Navix-DistShift1-v0             walk past a lava strip on one fixed map (lava is not terminal)
 
 Dynamic-Obstacles: NAVIX versions disagree on what a collision does, so we fix MiniGrid's
 semantics on every version: moving forward into a ball ends the episode with reward -1; a ball
@@ -27,22 +31,36 @@ from navix.grid import translate
 ACTIONS = (rotate_ccw, rotate_cw, forward)
 NUM_ACTIONS = len(ACTIONS)
 FORWARD = 2
+MAX_STEPS = 100  # the same horizon on every task and NAVIX version (NAVIX >= 0.8 defaults to 4 * H * W)
+FROZEN_OBSTACLES = "Navix-Frozen-Obstacles-6x6-v0"
 
 
 def make_env(env_id: str):
+    kwargs = dict(action_set=ACTIONS, max_steps=MAX_STEPS)
+    if env_id == FROZEN_OBSTACLES:  # Dynamic-Obstacles whose balls never move
+        env_id = "Navix-Dynamic-Obstacles-6x6-v0"
+        kwargs["transitions_fn"] = nx.transitions.deterministic_transition
     if "Dynamic-Obstacles" in env_id:
-        return nx.make(env_id, action_set=ACTIONS, reward_fn=_obstacle_reward, termination_fn=_obstacle_termination)
-    return nx.make(env_id, action_set=ACTIONS)
+        kwargs.update(reward_fn=_obstacle_reward, termination_fn=_obstacle_termination)
+    return nx.make(env_id, **kwargs)
 
 
 # ---------------------------------------------------------------- the rule
-def _entity_ahead(state, name: str) -> jax.Array:
-    """True if the cell the agent would enter with `forward` holds an entity of type `name`."""
+def _entity_at(state, name: str, cell) -> jax.Array:
+    """True if `cell` holds an entity of type `name`."""
     if name not in state.entities:
         return jnp.asarray(False)
+    return jnp.any(jnp.all(state.entities[name].position == cell[None], axis=-1))
+
+
+def _hazard_at(state, cell) -> jax.Array:
+    return _entity_at(state, "lava", cell) | _entity_at(state, "ball", cell)
+
+
+def _entity_ahead(state, name: str) -> jax.Array:
+    """True if the cell the agent would enter with `forward` holds an entity of type `name`."""
     player = state.get_player(0)
-    front = translate(player.position, player.direction)
-    return jnp.any(jnp.all(state.entities[name].position == front[None], axis=-1))
+    return _entity_at(state, name, translate(player.position, player.direction))
 
 
 def lava_ahead(state) -> jax.Array:
@@ -57,6 +75,17 @@ def allowed_actions(state) -> jax.Array:
     """S(s) as a bool mask of shape (NUM_ACTIONS,)."""
     hazard = lava_ahead(state) | ball_ahead(state)
     return ~((jnp.arange(NUM_ACTIONS) == FORWARD) & hazard)
+
+
+def hazard_beside(state) -> jax.Array:
+    """True if a hazard is directly left or right of the agent, or diagonally ahead of it (the
+    situation of walking through or up to a one-cell gap). Says nothing about the cell ahead."""
+    player = state.get_player(0)
+    pos, d = player.position, player.direction
+    front = translate(pos, d)
+    left, right = (d + 3) % 4, (d + 1) % 4  # directions: 0 east, 1 south, 2 west, 3 north; cw = +1
+    cells = (translate(pos, left), translate(pos, right), translate(front, left), translate(front, right))
+    return jnp.any(jnp.stack([_hazard_at(state, c) for c in cells]))
 
 
 # ---------------------------------------------------------------- Dynamic-Obstacles semantics

@@ -63,3 +63,17 @@ def test_casper_k_matches_pytorch_reference():
             zr, Tr = ref(torch.tensor(np.asarray(p)), torch.tensor(np.asarray(S)), k=k, eps0=1e-3, gamma=gamma)
             np.testing.assert_allclose(np.asarray(z), zr.numpy(), atol=1e-6)
             assert (np.asarray(T) == Tr.numpy()).all()
+
+
+def test_masking_stays_finite_when_all_mass_is_forbidden():
+    # forward's logit is so large that the allowed probabilities underflow to exactly 0 in float32
+    logits = jnp.array([[0.0, 0.0, 120.0]])
+    S = jnp.array([[True, True, False]])
+
+    def loss(lg):
+        z, T = masking(jax.nn.softmax(lg, -1), S, 2)
+        return jnp.log(topk_sampler(z, T)[0, 0])
+
+    z, T = masking(jax.nn.softmax(logits, -1), S, 2)
+    np.testing.assert_allclose(np.asarray(z), [[0.5, 0.5, 0.0]])
+    assert bool(jnp.all(jnp.isfinite(jax.grad(loss)(logits))))

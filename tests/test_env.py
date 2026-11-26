@@ -76,3 +76,47 @@ def test_obstacle_shielded_policy_never_collides():
     assert not bool((r < 0).any())
     assert not bool((ahead & (a == FORWARD)).any())
 
+
+
+# ---- horizon, frozen obstacles, crossing, hazard_beside ----
+from env import FROZEN_OBSTACLES, MAX_STEPS, hazard_beside  # noqa: E402
+
+
+def test_every_task_has_the_same_horizon():
+    for env_id in ("Navix-LavaGapS7-v0", "Navix-LavaCrossingS9N2-v0", DO, FROZEN_OBSTACLES, "Navix-DistShift1-v0"):
+        assert make_env(env_id).max_steps == MAX_STEPS
+
+
+def test_frozen_obstacles_never_move_but_layouts_vary():
+    env = make_env(FROZEN_OBSTACLES)
+    ts = reset(env, jax.random.PRNGKey(0))
+    start = ts.state.entities["ball"].position
+    for i in range(30):  # turning in place: only the balls could change position
+        ts = env.step(ts, jnp.asarray(i % 2))
+        assert bool(jnp.all(ts.state.entities["ball"].position == start))
+    other = reset(env, jax.random.PRNGKey(1)).state.entities["ball"].position
+    assert not bool(jnp.all(other == start))
+    moving = make_env(DO)
+    ts = reset(moving, jax.random.PRNGKey(0))
+    p0 = ts.state.entities["ball"].position
+    moved = False
+    for i in range(30):
+        ts = moving.step(ts, jnp.asarray(i % 2))
+        moved |= not bool(jnp.all(ts.state.entities["ball"].position == p0))
+    assert moved  # the regular task's balls do move
+
+
+def test_crossing_rule_and_hazard_beside():
+    env = make_env("Navix-LavaCrossingS9N1-v0")
+
+    def body(ts, k):  # a random agent that only takes allowed actions
+        k1, k2 = jax.random.split(k)
+        S = allowed_actions(ts.state)
+        a = jax.random.choice(k1, 3, p=S / S.sum())
+        nts, r, d, _, _ = step_autoreset(env, ts, a, k2)
+        return nts, (S[FORWARD], lava_ahead(ts.state), hazard_beside(ts.state), r)
+
+    run = jax.jit(lambda key: jax.lax.scan(body, reset(env, key), jax.random.split(key, 2000))[1])
+    fwd_ok, ahead, beside, r = run(jax.random.PRNGKey(0))
+    assert bool(jnp.all(fwd_ok == ~ahead))  # forward is forbidden exactly when lava is ahead
+    assert bool(ahead.any()) and bool(beside.any())

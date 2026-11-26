@@ -1,6 +1,6 @@
 """Metrics for the NAVIX grid (tasks/navix/run_casper.sh): tables, a summary figure, training curves.
 
-    python tasks/navix/compute_metrics.py [--runs runs/navix/modes]
+    python tasks/navix/compute_metrics.py [--runs runs/navix/main]
 
 Reads <runs>/<task>/<method>/results.npz for every run finished so far and writes, in --runs:
   report.md                         final success and violation, per task and constraining layer
@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-TASKS = ["LavaGap", "DynamicObstacles", "DistShift"]
+TASKS = ["LavaGap", "LavaCrossingS9N1", "LavaCrossingS9N2", "DynamicObstacles", "FrozenObstacles", "DistShift"]
 LAYERS = {"masking": "Masking", "casper_k": "CASPER-k"}
 TRAIN_LAYER = {"none": "none", "mask": "masking", "pen": "masking", "sl": "masking", "casper": "casper_k"}
 FAMILY_NAME = {"none": "no layer", "mask": "masking", "pen": "masking + penalty", "sl": "masking + semantic loss",
@@ -83,6 +83,10 @@ def load(path):
                 "success": d[f"{prefix}/{layer}/success_rate"].astype(float),
                 # NaN where the seed never met the rule (or, in curves, between evaluations)
                 "violation": np.where(n > 0, d[f"{prefix}/{layer}/violation_rate"], np.nan).astype(float)}
+    if "eval/none/fwd_prob_near_hazard" in d:  # runs from before this metric was added lack it
+        run["forward"] = {layer: {
+            "near": np.where(d[f"eval/{layer}/n_near_hazard"] > 0, d[f"eval/{layer}/fwd_prob_near_hazard"], np.nan),
+            "far": d[f"eval/{layer}/fwd_prob_no_hazard"].astype(float)} for layer in ("none", *LAYERS)}
     return run
 
 
@@ -178,7 +182,27 @@ def table(data):
                     v, n = fmt(r["violation"])
                     lines.append(f"| {name} | {train_txt} | {infer_txt} | {label(m)} | {s} | {v} ({n}) |")
             lines.append("")
+        lines += forward_table(runs)
     return "\n".join(lines)
+
+
+def forward_table(runs):
+    """The network's own p(forward) on steps where forward is allowed, with a hazard beside or
+    diagonally ahead of the agent vs none nearby (each run evaluated in its own setting: with its
+    training layer, or with no layer for `none`)."""
+    methods = [m for m in order(runs) if "forward" in runs[m]]
+    if not methods:
+        return []
+    lines = ["### p(forward) when forward is allowed", "",
+             "| method | hazard beside or diagonally ahead (n seeds) | no hazard nearby | difference |",
+             "|---|---|---|---|"]
+    for m in methods:
+        f = runs[m]["forward"][TRAIN_LAYER[family(m)]]
+        near, n = fmt(f["near"])
+        far, _ = fmt(f["far"])
+        diff, _ = fmt(f["near"] - f["far"])
+        lines.append(f"| {label(m)} | {near} ({n}) | {far} | {diff} |")
+    return lines + [""]
 
 
 # ---------------------------------------------------------------- figures
@@ -268,8 +292,12 @@ def curves(task, runs, path):
 def summary(data, path):
     """Per task: success with the layer at inference vs violation without it, for every training method."""
     plt = _style()
-    fig, axes = plt.subplots(1, len(data), figsize=(5.6 * len(data), 5.2), squeeze=False)
-    for ax, (task, runs) in zip(axes[0], data.items()):
+    ncol = min(3, len(data))
+    nrow = (len(data) + ncol - 1) // ncol
+    fig, axes = plt.subplots(nrow, ncol, figsize=(5.6 * ncol, 5.2 * nrow), squeeze=False)
+    for ax in axes.flat[len(data):]:
+        ax.set_visible(False)
+    for ax, (task, runs) in zip(axes.flat, data.items()):
         for layer in LAYERS:
             methods = trained_with(runs, layer)
             for fam in dict.fromkeys(family(m) for m in methods):
@@ -297,14 +325,15 @@ def summary(data, path):
         ax.set_ylim(-0.03, 1.05)
         ax.set_title(task, loc="left")
         ax.set_xlabel("violation without the layer at inference  (lower is better)")
-    axes[0, 0].set_ylabel("success with the layer at inference  (higher is better)")
+    for row in axes:
+        row[0].set_ylabel("success with the layer at inference  (higher is better)")
     legend = {}
     for ax in axes.flat:
         for h, lab in zip(*ax.get_legend_handles_labels()):
             legend.setdefault(lab, h)
     fig.legend(legend.values(), legend.keys(), loc="lower center", ncol=3, fontsize=10, bbox_to_anchor=(0.5, 0.0))
     fig.suptitle("What each training method learns (up and left is better)", x=0.01, ha="left")
-    fig.tight_layout(rect=(0, 0.07 + 0.05 * ((len(legend) - 1) // 3), 1, 1))
+    fig.tight_layout(rect=(0, (0.07 + 0.05 * ((len(legend) - 1) // 3)) / nrow, 1, 1))
     for ext in ("png", "pdf"):
         fig.savefig(path.with_suffix("." + ext), dpi=180, bbox_inches="tight")
     plt.close(fig)
@@ -312,7 +341,7 @@ def summary(data, path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--runs", default=str(Path(__file__).resolve().parents[2] / "runs" / "navix" / "modes"),
+    ap.add_argument("--runs", default=str(Path(__file__).resolve().parents[2] / "runs" / "navix" / "main"),
                     help="folder with <task>/<method>/results.npz")
     root = Path(ap.parse_args().runs)
     data = collect(root)

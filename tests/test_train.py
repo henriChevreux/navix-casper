@@ -5,7 +5,8 @@ import pytest
 
 from train import INFERENCE, RATES, Config, make_train
 
-TASKS = ["Navix-LavaGapS7-v0", "Navix-Dynamic-Obstacles-6x6-v0", "Navix-DistShift1-v0"]
+TASKS = ["Navix-LavaGapS7-v0", "Navix-LavaCrossingS9N1-v0", "Navix-LavaCrossingS9N2-v0",
+         "Navix-Dynamic-Obstacles-6x6-v0", "Navix-Frozen-Obstacles-6x6-v0", "Navix-DistShift1-v0"]
 METHODS = [("none", "none"), ("masking", "none"), ("masking", "forbidden_mass"), ("masking", "semantic_loss"),
            ("casper_k", "casper_restoration")]
 
@@ -24,6 +25,7 @@ def test_tiny_run(env_id, model, reg):
     assert evaluated.tolist() == [False, True, False, True, True]  # every 2 updates and after the last
     for layer in INFERENCE:
         assert set(out["eval"][layer]) == set(RATES)
+        assert 0.0 <= float(out["eval"][layer]["fwd_prob_no_hazard"]) <= 1.0
     # a constraining layer never executes a forbidden action, in training or at inference
     for layer in ("masking", "casper_k"):
         assert float(out["eval"][layer]["violation_rate"]) == 0.0

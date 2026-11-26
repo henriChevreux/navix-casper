@@ -7,14 +7,14 @@
 # run folder's train.log. Other env (TASKS, METHODS, N_SEEDS, SEED_CHUNK, BUDGET,
 # HEADROOM_GB, ...) is passed through to run_casper.sh.
 # Usage:  GPUS="1 2" MEM_GB=1 bash tasks/navix/launch_casper.sh
-#   progress:  tail -f runs/navix/modes/launch_gpu*.log
-#   stop:      for f in runs/navix/modes/launch_gpu*.pid; do kill -- -$(cat $f); done
+#   progress:  tail -f runs/navix/main/launch_gpu*.log
+#   stop:      for f in runs/navix/main/launch_gpu*.pid; do kill -- -$(cat $f); done
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 RUNS_ROOT="${RUNS_ROOT:-$ROOT/runs}"
 GPUS="${GPUS:-1 2}"; GPUS="${GPUS//,/ }"
 MEM_GB="${MEM_GB:-1}"
-RUNS_SUBDIR="${RUNS_SUBDIR:-navix/modes}"
+RUNS_SUBDIR="${RUNS_SUBDIR:-navix/main}"
 out="$RUNS_ROOT/$RUNS_SUBDIR"; mkdir -p "$out"
 stamp="$(date +%Y%m%d_%H%M%S)"
 for g in $GPUS; do
