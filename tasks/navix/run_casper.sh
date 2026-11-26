@@ -8,7 +8,7 @@
 #            mask                          masking
 #            pen0.01 pen0.1 pen0.3         masking  + λ · forbidden_mass
 #            sl0.01 sl0.1 sl0.3            masking  + λ · semantic_loss
-#            casper0.3 casper1 casper3     casper_k + λ · casper_restoration
+#            casper0.3 casper1 casper3 casper10   casper_k + λ · casper_restoration
 # Method names are parsed, so other weights work too (e.g. METHODS="pen1 casper10").
 # Every run is evaluated at inference with no layer, with masking and with CASPER-k
 # (final evaluation and training curves), so the grid covers, for each layer:
@@ -31,7 +31,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 source tools/runlib.sh
 TASKS="${TASKS:-LavaGap DynamicObstacles DistShift}"
-METHODS="${METHODS:-none mask pen0.01 pen0.1 pen0.3 sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3}"
+METHODS="${METHODS:-none mask pen0.01 pen0.1 pen0.3 sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3 casper10}"
 N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-8}"; BUDGET="${BUDGET:-5000000}"; K="${K:-2}"
 RUNS_SUBDIR="${RUNS_SUBDIR:-navix/modes}"
 GPU="${GPU:-}"; MEM_GB="${MEM_GB:-1}"; HEADROOM_GB="${HEADROOM_GB:-1}"

@@ -10,7 +10,7 @@ tasks, and compares four ways of enforcing it:
 | **masking** | zero the forbidden actions, renormalise, sample from the top-k | none |
 | **masking + penalty** | as masking | λ · (raw probability of the forbidden actions), λ ∈ {0.01, 0.1, 0.3} |
 | **masking + semantic loss** | as masking | −λ · log(raw probability of the allowed actions) ([Xu et al., 2018](https://arxiv.org/abs/1711.11157)), λ ∈ {0.01, 0.1, 0.3} |
-| **CASPER-k** | CASPER-k projection, sample from the top-k | λr/2 · ‖CASPER-k(p) − p‖² (restoration, CASPER's ℓ2 penalty), λr ∈ {0.3, 1, 3} |
+| **CASPER-k** | CASPER-k projection, sample from the top-k | λr/2 · ‖CASPER-k(p) − p‖² (restoration, CASPER's ℓ2 penalty), λr ∈ {0.3, 1, 3, 10} |
 
 All four execute 0 violations. They differ in what the network learns: with the shield removed,
 does the raw policy still follow the rule (violation), and how well does the shielded agent solve
@@ -64,7 +64,7 @@ sampling. Reported per setting: **success** (successful episodes / episodes) and
 
 ## Run the experiment
 
-The grid is 3 tasks × 11 methods (`none`, `mask`, `pen`×3, `sl`×3, `casper`×3) = 33 runs, 64 seeds
+The grid is 3 tasks × 12 methods (`none`, `mask`, `pen`×3, `sl`×3, `casper`×4) = 36 runs, 64 seeds
 each (the same seeds for every method), 5M env steps per seed. Runs go to `runs/navix/modes/`
 (set `RUNS_ROOT` / `RUNS_SUBDIR` to change this).
 
