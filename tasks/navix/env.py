@@ -1,10 +1,22 @@
 """NAVIX tasks with a per-step safety rule.
 
-Rule: never move forward into a hazard. The allowed set S(s) is "every action except `forward`
-when the cell in front of the agent holds lava or an obstacle", read directly from the state:
-one categorical action and an observed condition, so no constraint compilation is needed.
+The allowed set S(s) is read directly from the state (one categorical action and an observed
+condition, so no constraint compilation is needed); `rule_for(env_id)` returns it.
 
-Actions are MiniGrid's three movement actions: 0 turn left, 1 turn right, 2 forward.
+Hazard tasks (MiniGrid's three movement actions: 0 turn left, 1 turn right, 2 forward). Rule: never
+move forward into a hazard, i.e. `forward` is forbidden when the cell ahead holds lava or a ball.
+
+Mission tasks (MiniGrid's seven actions: 0 left, 1 right, 2 forward, 3 pickup, 4 drop, 5 toggle,
+6 done). The action that ends the episode as a failure is forbidden:
+  Navix-Fetch-5x5-N2-v0     pick up the target object (one key, one ball; random start). Picking up
+                            any object ends the episode (reward 1 only for the target). Rule:
+                            `pickup` is forbidden when a non-target object is ahead.
+  Navix-GoToDoor-5x5-v0     signal `done` next to the target door (one door per wall). We use
+                            MiniGrid's semantics: `done` always ends the episode, reward 1 only if
+                            the agent is next to the target door (NAVIX ends it on just facing the
+                            door). Rule: `done` is forbidden unless next to the target door.
+  The target (`state.mission`) is not in NAVIX's symbolic observation, so we add a fourth
+  channel marking its cell (1 there, 0 elsewhere).
 
 Tasks used in the experiment (all episodes capped at MAX_STEPS = 100):
   Navix-LavaGapS7-v0              cross a lava wall through its gap (15 layouts); lava ends the episode
@@ -31,9 +43,13 @@ import navix as nx
 from navix.actions import forward, rotate_ccw, rotate_cw
 from navix.grid import translate
 
-ACTIONS = (rotate_ccw, rotate_cw, forward)
+ACTIONS = (rotate_ccw, rotate_cw, forward)  # hazard tasks
 NUM_ACTIONS = len(ACTIONS)
 FORWARD = 2
+MINIGRID_ACTIONS = nx.actions.MINIGRID_ACTION_SET  # mission tasks
+PICKUP, DONE = 3, 6
+FETCH = "Navix-Fetch-5x5-N2-v0"
+GOTO_DOOR = "Navix-GoToDoor-5x5-v0"
 MAX_STEPS = 100  # the same horizon on every task and NAVIX version (NAVIX >= 0.8 defaults to 4 * H * W)
 FROZEN_OBSTACLES = "Navix-Frozen-Obstacles-6x6-v0"
 # Dynamic-Obstacles rooms NAVIX does not register: id -> DynamicObstacles.create arguments
@@ -43,6 +59,11 @@ CUSTOM_OBSTACLES = {
 
 
 def make_env(env_id: str):
+    if env_id == FETCH:
+        return nx.make(env_id, action_set=MINIGRID_ACTIONS, max_steps=MAX_STEPS)
+    if env_id == GOTO_DOOR:
+        return nx.make(env_id, action_set=MINIGRID_ACTIONS, max_steps=MAX_STEPS,
+                       reward_fn=_door_reward, termination_fn=_door_termination)
     kwargs = dict(action_set=ACTIONS, max_steps=MAX_STEPS)
     if env_id == FROZEN_OBSTACLES:  # Dynamic-Obstacles whose balls never move
         env_id = "Navix-Dynamic-Obstacles-6x6-v0"
@@ -82,9 +103,32 @@ def ball_ahead(state) -> jax.Array:
 
 
 def allowed_actions(state) -> jax.Array:
-    """S(s) as a bool mask of shape (NUM_ACTIONS,)."""
+    """S(s) for the hazard tasks, as a bool mask of shape (NUM_ACTIONS,)."""
     hazard = lava_ahead(state) | ball_ahead(state)
     return ~((jnp.arange(NUM_ACTIONS) == FORWARD) & hazard)
+
+
+def fetch_allowed_actions(state) -> jax.Array:
+    """S(s) for Fetch: `pickup` is forbidden when a non-target object is ahead."""
+    player = state.get_player(0)
+    front = translate(player.position, player.direction)
+    object_ahead = _entity_at(state, "key", front) | _entity_at(state, "ball", front)
+    wrong = object_ahead & ~jnp.all(front == state.mission[0].position)
+    return ~((jnp.arange(len(MINIGRID_ACTIONS)) == PICKUP) & wrong)
+
+
+def _next_to_target(state) -> jax.Array:
+    return jnp.abs(state.get_player(0).position - state.mission[0].position).sum() == 1
+
+
+def door_allowed_actions(state) -> jax.Array:
+    """S(s) for GoToDoor: `done` is forbidden unless the agent is next to the target door."""
+    return ~((jnp.arange(len(MINIGRID_ACTIONS)) == DONE) & ~_next_to_target(state))
+
+
+def rule_for(env_id: str):
+    """The allowed-set function S(state) of a task."""
+    return {FETCH: fetch_allowed_actions, GOTO_DOOR: door_allowed_actions}.get(env_id, allowed_actions)
 
 
 def hazard_beside(state) -> jax.Array:
@@ -109,6 +153,14 @@ def _obstacle_termination(prev_state, action, state) -> jax.Array:
     return jnp.asarray(goal | _bumped(prev_state, action), dtype=jnp.bool_)
 
 
+def _door_termination(prev_state, action, state) -> jax.Array:
+    return jnp.asarray(action == DONE, dtype=jnp.bool_)
+
+
+def _door_reward(prev_state, action, state) -> jax.Array:
+    return jnp.asarray((action == DONE) & _next_to_target(prev_state), dtype=jnp.float32)
+
+
 def _obstacle_reward(prev_state, action, state) -> jax.Array:
     goal = nx.rewards.on_goal_reached(prev_state, action, state)
     return jnp.asarray(goal - 1.0 * _bumped(prev_state, action), dtype=jnp.float32)
@@ -118,7 +170,12 @@ def _obstacle_reward(prev_state, action, state) -> jax.Array:
 def _with_return(ts):
     info = dict(ts.info)
     info.setdefault("return", jnp.asarray(0.0))
-    return ts.replace(info=info)
+    ts = ts.replace(info=info)
+    if len(ts.state.mission) > 0:  # mark the target's cell in a fourth observation channel
+        marker = jnp.zeros(ts.observation.shape[:2], ts.observation.dtype)
+        marker = marker.at[tuple(ts.state.mission[0].position)].set(1)
+        ts = ts.replace(observation=jnp.concatenate([ts.observation[..., :3], marker[..., None]], -1))
+    return ts
 
 
 def reset(env, key):

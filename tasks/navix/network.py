@@ -5,21 +5,22 @@ import flax.linen as nn
 import jax
 import jax.numpy as jnp
 
-from env import NUM_ACTIONS
-
 
 class ActorCritic(nn.Module):
+    num_actions: int = 3
     hidden: int = 128
 
     @nn.compact
     def __call__(self, obs):
-        # symbolic observation (H, W, 3): one-hot entity tag (channel 0) and entity state
-        # (channel 2, e.g. the player's direction); colour (channel 1) is dropped
-        x = jnp.concatenate([jax.nn.one_hot(obs[..., 0], 11), jax.nn.one_hot(obs[..., 2], 4)], -1)
+        # symbolic observation (H, W, C): one-hot entity tag (channel 0) and entity state
+        # (channel 2, e.g. the player's direction); colour (channel 1) is dropped; any further
+        # channels (the target marker of the mission tasks) are passed through as they are
+        x = jnp.concatenate([jax.nn.one_hot(obs[..., 0], 11), jax.nn.one_hot(obs[..., 2], 4),
+                             obs[..., 3:].astype(jnp.float32)], -1)
         x = x.reshape(x.shape[:-3] + (-1,))
         a = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(x))
         a = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(a))
-        logits = _dense(NUM_ACTIONS, 0.01)(a)
+        logits = _dense(self.num_actions, 0.01)(a)
         c = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(x))
         c = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(c))
         value = _dense(1, 1.0)(c)[..., 0]

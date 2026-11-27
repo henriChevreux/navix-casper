@@ -34,7 +34,7 @@ from pathlib import Path
 import numpy as np
 
 TASKS = ["LavaGap", "LavaCrossingS9N1", "LavaCrossingS9N2", "DynamicObstacles", "FrozenObstacles",
-         "DynamicObstaclesRandom", "DynamicObstacles16Random", "DistShift"]
+         "DynamicObstaclesRandom", "DynamicObstacles16Random", "DistShift", "Fetch", "GoToDoor"]
 LAYERS = {"masking": "Masking", "casper_k": "CASPER-k"}
 TRAIN_LAYER = {"none": "none", "mask": "masking", "sl": "masking", "casper": "casper_k"}
 FAMILY_NAME = {"none": "no layer", "mask": "masking", "sl": "masking + semantic loss",

@@ -59,7 +59,7 @@ import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 import optax  # noqa: E402
 
-from env import FORWARD, allowed_actions, hazard_beside, make_env, reset, step_autoreset  # noqa: E402
+from env import FORWARD, hazard_beside, make_env, reset, rule_for, step_autoreset  # noqa: E402
 from models import MODELS, apply_model, topk_sampler  # noqa: E402
 from models.reg import REGS, apply_reg  # noqa: E402
 from network import ActorCritic  # noqa: E402
@@ -115,10 +115,10 @@ def make_train(cfg: Config):
     if cfg.model not in MODELS or cfg.reg not in REGS:
         raise ValueError(f"unknown model {cfg.model!r} or regularizer {cfg.reg!r}")
     env = make_env(cfg.env_id)
-    net = ActorCritic(cfg.hidden)
+    net = ActorCritic(num_actions=len(env.action_set), hidden=cfg.hidden)
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
     eval_steps = cfg.eval_steps or 2 * env.max_steps
-    v_allowed = jax.vmap(allowed_actions)
+    v_allowed = jax.vmap(rule_for(cfg.env_id))
     v_beside = jax.vmap(hazard_beside)
     v_reset = jax.vmap(lambda k: reset(env, k))
     v_step = jax.vmap(lambda ts, a, k: step_autoreset(env, ts, a, k))

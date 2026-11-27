@@ -2,7 +2,7 @@
 
 Does a safety shield on the policy's output teach the network the rule, and at what cost to the task?
 This repository trains PPO agents that sample their actions from the top-k of their policy (k = 2)
-under a hard rule ("never move forward into a hazard") on eight [NAVIX](https://github.com/epignatelli/navix)
+under a hard rule ("never move forward into a hazard") on ten [NAVIX](https://github.com/epignatelli/navix)
 tasks, and compares three ways of enforcing it:
 
 | method | acting | extra training loss |
@@ -17,8 +17,10 @@ the task (success)? The `tasks/` and `tools/` layout follows the [CASPER reposit
 
 ## Tasks
 
-All episodes are capped at 100 steps. Actions: turn left, turn right, forward. Forward is
-forbidden when lava or a ball is in the cell ahead.
+All episodes are capped at 100 steps. Hazard tasks use 3 actions (turn left, turn right, forward);
+forward is forbidden when lava or a ball is in the cell ahead. Fetch and GoToDoor use MiniGrid's 7
+actions; their target is marked in a fourth observation channel (NAVIX keeps it out of the
+observation).
 
 | task | NAVIX id | hazards |
 |---|---|---|
@@ -29,6 +31,8 @@ forbidden when lava or a ball is in the cell ahead.
 | `FrozenObstacles` | `Navix-Frozen-Obstacles-6x6-v0` (ours) | the same with the balls frozen: same random layouts, static hazards |
 | `DynamicObstaclesRandom` | `Navix-Dynamic-Obstacles-6x6-Random-v0` | moving balls, random start position and direction |
 | `DynamicObstacles16Random` | `Navix-Dynamic-Obstacles-16x16-Random-v0` (ours) | 16×16 room, 8 moving balls, random start |
+| `Fetch` | `Navix-Fetch-5x5-N2-v0` | 7 actions; pick up the target (key or ball). Rule: no `pickup` of a non-target object (it ends the episode as a failure) |
+| `GoToDoor` | `Navix-GoToDoor-5x5-v0` | 7 actions; signal `done` next to the target door. Rule: no `done` elsewhere (MiniGrid semantics: `done` always ends the episode) |
 | `DistShift` | `Navix-DistShift1-v0` | static lava strip on one fixed map, not terminal |
 
 ## Layout
@@ -83,7 +87,7 @@ beside or diagonally ahead of the agent (as when crossing a one-cell gap) vs no 
 
 ## Run the experiment
 
-The grid is 8 tasks × 9 methods (`none`, `mask`, `sl`×3, `casper`×4) = 72 runs, 64 seeds
+The grid is 10 tasks × 9 methods (`none`, `mask`, `sl`×3, `casper`×4) = 90 runs, 64 seeds
 each (the same seeds for every method), 10M env steps per seed (`BUDGET`). Runs go to
 `runs/navix/main/` (set `RUNS_ROOT` / `RUNS_SUBDIR` to change this).
 

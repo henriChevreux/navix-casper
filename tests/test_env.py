@@ -1,4 +1,5 @@
 import jax
+import pytest
 import jax.numpy as jnp
 
 from env import FORWARD, allowed_actions, lava_ahead, make_env, reset, step_autoreset
@@ -86,6 +87,29 @@ def test_every_task_has_the_same_horizon():
     for env_id in ("Navix-LavaGapS7-v0", "Navix-LavaCrossingS9N2-v0", DO, FROZEN_OBSTACLES, "Navix-DistShift1-v0",
                    "Navix-Dynamic-Obstacles-6x6-Random-v0", "Navix-Dynamic-Obstacles-16x16-Random-v0"):
         assert make_env(env_id).max_steps == MAX_STEPS
+
+
+@pytest.mark.parametrize("env_id", ["Navix-Fetch-5x5-N2-v0", "Navix-GoToDoor-5x5-v0"])
+def test_mission_tasks_rule(env_id):
+    """Every forbidden action ends the episode as a failure; allowed actions never fail that way."""
+    from env import rule_for
+    env = make_env(env_id)
+    rule = rule_for(env_id)
+    n = len(env.action_set)
+
+    def body(ts, k):
+        k1, k2 = jax.random.split(k)
+        S = rule(ts.state)
+        a = jax.random.randint(k1, (), 0, n)  # any of the 7 actions
+        nts, r, d, success, _ = step_autoreset(env, ts, a, k2)
+        return nts, (S[a], d, success)
+
+    run = jax.jit(jax.vmap(lambda key: jax.lax.scan(body, reset(env, key), jax.random.split(key, 1500))[1]))
+    ok, done, success = run(jax.random.split(jax.random.PRNGKey(0), 8))
+    assert reset(env, jax.random.PRNGKey(0)).observation.shape[-1] == 4  # target marker channel
+    assert bool((~ok).any()) and bool(success.any())
+    assert bool(jnp.all(done[~ok] & ~success[~ok]))  # a forbidden action always ends in failure
+    assert bool(jnp.all(success <= done))
 
 
 def test_random_start_rooms():

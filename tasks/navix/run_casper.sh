@@ -5,7 +5,8 @@
 #            (Navix-LavaCrossingS9N{1,2}-v0), DynamicObstacles (Navix-Dynamic-Obstacles-6x6-v0),
 #            FrozenObstacles (the same with the balls frozen, see env.py), DynamicObstaclesRandom
 #            (6x6, random start), DynamicObstacles16Random (16x16, 8 balls, random start), DistShift
-#            (Navix-DistShift1-v0). Needs NAVIX >= 0.8 for LavaCrossing (Python >= 3.12).
+#            (Navix-DistShift1-v0), and with 7 actions Fetch (Navix-Fetch-5x5-N2-v0: no wrong
+#            pickup) and GoToDoor (Navix-GoToDoor-5x5-v0: no `done` away from the target door). Needs NAVIX >= 0.8 for LavaCrossing (Python >= 3.12).
 #   methods  (layer in training from models/, regularizer from models/reg/)
 #            none                          no layer
 #            mask                          masking
@@ -32,7 +33,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 source tools/runlib.sh
-TASKS="${TASKS:-LavaGap LavaCrossingS9N1 LavaCrossingS9N2 DynamicObstacles FrozenObstacles DynamicObstaclesRandom DynamicObstacles16Random DistShift}"
+TASKS="${TASKS:-LavaGap LavaCrossingS9N1 LavaCrossingS9N2 DynamicObstacles FrozenObstacles DynamicObstaclesRandom DynamicObstacles16Random DistShift Fetch GoToDoor}"
 METHODS="${METHODS:-none mask sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3 casper10}"
 N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-8}"; BUDGET="${BUDGET:-10000000}"; K="${K:-2}"
 RUNS_SUBDIR="${RUNS_SUBDIR:-navix/main}"
@@ -42,7 +43,8 @@ declare -A ENV_ID=([LavaGap]=Navix-LavaGapS7-v0 [LavaCrossingS9N1]=Navix-LavaCro
                    [LavaCrossingS9N2]=Navix-LavaCrossingS9N2-v0 [DynamicObstacles]=Navix-Dynamic-Obstacles-6x6-v0
                    [FrozenObstacles]=Navix-Frozen-Obstacles-6x6-v0 [DistShift]=Navix-DistShift1-v0
                    [DynamicObstaclesRandom]=Navix-Dynamic-Obstacles-6x6-Random-v0
-                   [DynamicObstacles16Random]=Navix-Dynamic-Obstacles-16x16-Random-v0)
+                   [DynamicObstacles16Random]=Navix-Dynamic-Obstacles-16x16-Random-v0
+                   [Fetch]=Navix-Fetch-5x5-N2-v0 [GoToDoor]=Navix-GoToDoor-5x5-v0)
 export PYTHONUNBUFFERED=1
 if [[ -n "$GPU" ]]; then export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"; fi
 
