@@ -78,6 +78,10 @@ inference with no layer, with masking and with CASPER-k, both after training (25
 20 PPO updates during training (64 envs) for the training curves. The agent always acts by top-k
 sampling. Reported per setting: **success** (successful episodes / episodes) and **violation**
 (executed forbidden actions / rule-active steps; 0 with a layer at inference, by construction).
+During training the agent explores a little: π = 0.95·q + 0.05·e, restricted to the allowed actions.
+With `--explore-dist uniform` (default) e is uniform; with `--explore-dist layer` e is the layer's
+full output, so actions outside the top k still get a gradient from exploratory steps (pass it with
+`TRAIN_ARGS="--explore-dist layer"`).
 Also reported: the network's own **p(forward)** on steps where forward is allowed, with a hazard
 beside or diagonally ahead of the agent (as when crossing a one-cell gap) vs no hazard nearby.
 

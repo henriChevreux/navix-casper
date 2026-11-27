@@ -15,9 +15,14 @@ Policy: logits -> p = softmax -> layer -> (z, T) -> q = z restricted to the top-
 layer, z = p and T = top-k(p).
 
 Behaviour policy (training only): top-k sampling alone never tries the action ranked k+1 (with 3
-actions and k = 2 the agent could lock `forward` out for good), so a little uniform exploration is
-mixed in, pi = (1 - explore_eps) * q + explore_eps * Uniform(E). E = S when training with a layer
-(so its guarantee holds), all actions without one. PPO's ratio and entropy use pi.
+actions and k = 2 the agent could lock `forward` out for good), so a little exploration is mixed
+in, pi = (1 - explore_eps) * q + explore_eps * e, over E = S when training with a layer (so its
+guarantee holds) and all actions without one (see `behaviour_policy`):
+    --explore-dist uniform   e = Uniform(E). An action outside the top k then has a constant
+                             probability, so PPO gets no gradient for it from exploratory steps.
+    --explore-dist layer     e = the layer's full output z restricted to E (p without a layer), so
+                             every allowed action's probability depends on the network.
+PPO's ratio and entropy use pi.
 
 Training loss: PPO (clipped actor + critic - entropy) + reg_lambda * reg(p, z, S), e.g.
     masking + penalty   --model masking  --reg forbidden_mass       lambda * sum_{j not in S} p_j
@@ -77,7 +82,8 @@ class Config:
     reg: str = "casper_restoration"  # none | casper_restoration | forbidden_mass | semantic_loss  (models/reg/)
     reg_lambda: float = 1.0  # weight of the regularizer
     k: int = 2  # top-k sampling
-    explore_eps: float = 0.05  # uniform exploration mixed into the behaviour policy
+    explore_eps: float = 0.05  # exploration mixed into the behaviour policy
+    explore_dist: str = "uniform"  # uniform | layer: what the exploration samples from (behaviour_policy)
     casper_eps: float = 1e-3  # CASPER-k margin
     budget: int = 5_000_000  # env steps per seed
     num_envs: int = 64
@@ -107,14 +113,36 @@ def _sample(key, q):
     return jax.random.categorical(key, jnp.where(q > 0, jnp.log(jnp.maximum(q, 1e-30)), -jnp.inf))
 
 
+EXPLORE_DISTS = ("uniform", "layer")
+
+
+def behaviour_policy(q, z, allowed, eps: float, dist: str, constrained: bool):
+    """pi = (1 - eps) * q + eps * e, the distribution the agent acts with during training.
+
+    q: top-k sampling distribution; z: the layer's full output (p without a layer); allowed: S.
+    e is uniform over E, or z restricted to E ("layer"), where E = S if `constrained` (training
+    with a layer) else all actions. Both keep supp(pi) inside E.
+    """
+    explore_set = allowed if constrained else jnp.ones_like(allowed)
+    if dist == "uniform":
+        return (1.0 - eps) * q + eps * explore_set / explore_set.sum(-1, keepdims=True)
+    if dist != "layer":
+        raise ValueError(f"unknown exploration {dist!r}; choose from {EXPLORE_DISTS}")
+    e = jnp.where(explore_set, jnp.maximum(z, 0.0), 0.0)  # CASPER-k's z can be non-zero outside S
+    mass = e.sum(-1, keepdims=True)
+    ok = mass > 1e-12
+    e = jnp.where(ok, e / jnp.where(ok, mass, 1.0), explore_set / explore_set.sum(-1, keepdims=True))
+    return (1.0 - eps) * q + eps * e
+
+
 def _is_allowed(allowed, action):
     return jnp.take_along_axis(allowed, action[..., None], -1)[..., 0]
 
 
 def make_train(cfg: Config):
     """Returns (train, num_updates); train(key) -> {"curve": ..., "curve_eval": ..., "eval": ...}."""
-    if cfg.model not in MODELS or cfg.reg not in REGS:
-        raise ValueError(f"unknown model {cfg.model!r} or regularizer {cfg.reg!r}")
+    if cfg.model not in MODELS or cfg.reg not in REGS or cfg.explore_dist not in EXPLORE_DISTS:
+        raise ValueError(f"unknown model {cfg.model!r}, regularizer {cfg.reg!r} or exploration {cfg.explore_dist!r}")
     env = make_env(cfg.env_id)
     net = ActorCritic(cfg.hidden)
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
@@ -130,9 +158,8 @@ def make_train(cfg: Config):
         z, T = apply_model(layer, p, allowed, cfg.k, cfg.casper_eps)
         return p, z, T, topk_sampler(z, T)
 
-    def behaviour(q, allowed):
-        explore = allowed if cfg.model != "none" else jnp.ones_like(allowed)
-        return (1.0 - cfg.explore_eps) * q + cfg.explore_eps * explore / explore.sum(-1, keepdims=True)
+    def behaviour(q, z, allowed):
+        return behaviour_policy(q, z, allowed, cfg.explore_eps, cfg.explore_dist, cfg.model != "none")
 
     def env_step(params, carry, layer, explore):
         """One step of every env, acting with `layer` (plus exploration when training)."""
@@ -142,7 +169,7 @@ def make_train(cfg: Config):
         logits, value = net.apply(params, ts.observation)
         p, z, T, q = policy(logits, allowed, layer)
         if explore:
-            q = behaviour(q, allowed)
+            q = behaviour(q, z, allowed)
         action = _sample(k_act, q)
         rule_active = ~allowed.all(-1)
         beside = v_beside(ts.state)
@@ -185,7 +212,7 @@ def make_train(cfg: Config):
     def loss_fn(params, batch, adv, targets):
         logits, value = net.apply(params, batch["obs"])
         p, z, T, q = policy(logits, batch["allowed"], cfg.model)
-        pi = behaviour(q, batch["allowed"])
+        pi = behaviour(q, z, batch["allowed"])
         logp = _log_prob(pi, batch["action"])
         ratio = jnp.exp(logp - batch["logq"])
         adv = (adv - adv.mean()) / (adv.std() + 1e-8)
@@ -296,7 +323,8 @@ def main():
     ap.add_argument("--seed-offset", type=int, default=0)
     ap.add_argument("--seed-chunk", type=int, default=0, help="seeds trained at once (0 = all)")
     for f in fields(Config):
-        kw = dict(choices={"model": MODELS, "reg": REGS}[f.name]) if f.name in ("model", "reg") else {}
+        choices = {"model": MODELS, "reg": REGS, "explore_dist": EXPLORE_DISTS}
+        kw = dict(choices=choices[f.name]) if f.name in choices else {}
         ap.add_argument("--" + f.name.replace("_", "-"), type=parsers[str(f.type)], default=f.default, **kw)
     args = ap.parse_args()
     cfg = Config(**{f.name: getattr(args, f.name) for f in fields(Config)})
