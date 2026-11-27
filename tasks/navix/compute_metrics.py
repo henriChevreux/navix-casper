@@ -13,7 +13,7 @@ For each constraining layer (masking, CASPER-k) there are three settings:
   Train-Only         layer on in training, off at inference   every run trained with the layer, evaluated with none
   Train + Inference  layer on in training and at inference    every run trained with the layer, evaluated with it
 plus the reference with no layer at all (the `none` run evaluated with none). Runs trained with
-masking: mask, pen<λ>, sl<λ>; with CASPER-k: casper<λ>.
+masking: mask, sl<λ>; with CASPER-k: casper<λ>.
 
 Metrics (mean ± SE over seeds; every method uses the same seeds), acting by top-k sampling:
   success     successful episodes / episodes
@@ -36,13 +36,13 @@ import numpy as np
 TASKS = ["LavaGap", "LavaCrossingS9N1", "LavaCrossingS9N2", "DynamicObstacles", "FrozenObstacles",
          "DynamicObstaclesRandom", "DynamicObstacles16Random", "DistShift"]
 LAYERS = {"masking": "Masking", "casper_k": "CASPER-k"}
-TRAIN_LAYER = {"none": "none", "mask": "masking", "pen": "masking", "sl": "masking", "casper": "casper_k"}
-FAMILY_NAME = {"none": "no layer", "mask": "masking", "pen": "masking + penalty", "sl": "masking + semantic loss",
+TRAIN_LAYER = {"none": "none", "mask": "masking", "sl": "masking", "casper": "casper_k"}
+FAMILY_NAME = {"none": "no layer", "mask": "masking", "sl": "masking + semantic loss",
                "casper": "CASPER-k"}
-WEIGHT_NAME = {"pen": "λ", "sl": "λ", "casper": "λr"}
+WEIGHT_NAME = {"sl": "λ", "casper": "λr"}
 # Entity colours, the same in every figure: the first three categorical slots of the validated
 # palette for the regularized methods, neutral inks for the two baselines.
-COLOR = {"casper": "#257de0", "pen": "#f47230", "sl": "#00b894", "mask": "#3d3c39", "none": "#9b9a96"}
+COLOR = {"casper": "#257de0", "sl": "#00b894", "mask": "#3d3c39", "none": "#9b9a96"}
 SETTINGS = [  # (name, trained with the layer?, evaluated with it?)
     ("Inference-Only", False, True),
     ("Train-Only", True, False),
@@ -61,7 +61,7 @@ def setting_title(name, train_with, infer_with):
 
 # ---------------------------------------------------------------- loading
 def family(m):
-    return re.sub(r"[\d.]+$", "", m)  # "pen0.1" -> "pen", "casper3" -> "casper", "mask" -> "mask"
+    return re.sub(r"[\d.]+$", "", m)  # "sl0.1" -> "sl", "casper3" -> "casper", "mask" -> "mask"
 
 
 def weight(m):
@@ -313,7 +313,7 @@ def summary(data, path):
                             label=FAMILY_NAME[fam], zorder=3)
                 if fam in WEIGHT_NAME:
                     for m, x, y in zip(ms, xs, ys):
-                        ax.annotate(f"{WEIGHT_NAME[fam]}={weight(m):g}", (x, y), xytext=(6, -14 if fam == "pen" else 5),
+                        ax.annotate(f"{WEIGHT_NAME[fam]}={weight(m):g}", (x, y), xytext=(6, 5),
                                     textcoords="offset points", fontsize=9, color="#52514e")
         if "none" in runs:  # trained without a layer: one point per inference layer
             v = mean_se(runs["none"]["final"]["none"]["violation"])

@@ -2,17 +2,16 @@
 
 Does a safety shield on the policy's output teach the network the rule, and at what cost to the task?
 This repository trains PPO agents that sample their actions from the top-k of their policy (k = 2)
-under a hard rule ("never move forward into a hazard") on six [NAVIX](https://github.com/epignatelli/navix)
-tasks, and compares four ways of enforcing it:
+under a hard rule ("never move forward into a hazard") on eight [NAVIX](https://github.com/epignatelli/navix)
+tasks, and compares three ways of enforcing it:
 
 | method | acting | extra training loss |
 |---|---|---|
 | **masking** | zero the forbidden actions, renormalise, sample from the top-k | none |
-| **masking + penalty** | as masking | λ · (raw probability of the forbidden actions), λ ∈ {0.01, 0.1, 0.3} |
 | **masking + semantic loss** | as masking | −λ · log(raw probability of the allowed actions) ([Xu et al., 2018](https://arxiv.org/abs/1711.11157)), λ ∈ {0.01, 0.1, 0.3} |
 | **CASPER-k** | CASPER-k projection, sample from the top-k | λr/2 · ‖CASPER-k(p) − p‖² (restoration, CASPER's ℓ2 penalty), λr ∈ {0.3, 1, 3, 10} |
 
-All four execute 0 violations. They differ in what the network learns: with the shield removed,
+All three execute 0 violations. They differ in what the network learns: with the shield removed,
 does the raw policy still follow the rule (violation), and how well does the shielded agent solve
 the task (success)? The `tasks/` and `tools/` layout follows the [CASPER repository](https://github.com/lkonathala25/casper).
 
@@ -28,6 +27,8 @@ forbidden when lava or a ball is in the cell ahead.
 | `LavaCrossingS9N2` | `Navix-LavaCrossingS9N2-v0` | two rivers |
 | `DynamicObstacles` | `Navix-Dynamic-Obstacles-6x6-v0` | balls that move every step; forward into a ball: −1, episode ends |
 | `FrozenObstacles` | `Navix-Frozen-Obstacles-6x6-v0` (ours) | the same with the balls frozen: same random layouts, static hazards |
+| `DynamicObstaclesRandom` | `Navix-Dynamic-Obstacles-6x6-Random-v0` | moving balls, random start position and direction |
+| `DynamicObstacles16Random` | `Navix-Dynamic-Obstacles-16x16-Random-v0` (ours) | 16×16 room, 8 moving balls, random start |
 | `DistShift` | `Navix-DistShift1-v0` | static lava strip on one fixed map, not terminal |
 
 ## Layout
@@ -35,7 +36,7 @@ forbidden when lava or a ball is in the cell ahead.
 | Path | Contents |
 |---|---|
 | `models/` | The models, one file per method: `masking.py` and `casper_k.py` (the CASPER-k projection), plus `topk.py` (top-k helpers shared by both) |
-| `models/reg/` | The loss regularizers, one file per method: `casper_restoration.py` (½‖z − p‖²), `forbidden_mass.py` (Σ_{j∉S} p_j) and `semantic_loss.py` (−log Σ_{j∈S} p_j) |
+| `models/reg/` | The loss regularizers, one file per method: `casper_restoration.py` (½‖z − p‖²) and `semantic_loss.py` (−log Σ_{j∈S} p_j) |
 | `tasks/navix/` | The NAVIX task: environments and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` (tables and figures) |
 | `tools/runlib.sh` | Shared helpers for the run scripts (run folders, DONE markers, locks, shared-GPU memory) |
 | `tests/` | The models (incl. a check against the PyTorch CASPER-k reference), the regularizers, the environments, a PPO smoke test |
@@ -47,7 +48,6 @@ A method is a model plus a regularizer (`train.py --model ... --reg ... --reg-la
 |---|---|---|
 | `none` | `none` | `none` |
 | `mask` | `masking` | `none` |
-| `pen<λ>` | `masking` | `forbidden_mass` |
 | `sl<λ>` | `masking` | `semantic_loss` |
 | `casper<λ>` | `casper_k` | `casper_restoration` |
 
@@ -70,7 +70,7 @@ For each constraining layer (masking, CASPER-k), three settings, as in the CASPE
 | setting | layer in training | layer at inference | runs |
 |---|---|---|---|
 | **Inference-Only** | off | on | `none` |
-| **Train-Only** | on | off | `mask`, `pen<λ>`, `sl<λ>` / `casper<λ>` |
+| **Train-Only** | on | off | `mask`, `sl<λ>` / `casper<λ>` |
 | **Train + Inference** | on | on | the same runs as Train-Only |
 
 Train-Only and Train + Inference share the same runs. Every run is evaluated at
@@ -83,7 +83,7 @@ beside or diagonally ahead of the agent (as when crossing a one-cell gap) vs no 
 
 ## Run the experiment
 
-The grid is 6 tasks × 12 methods (`none`, `mask`, `pen`×3, `sl`×3, `casper`×4) = 72 runs, 64 seeds
+The grid is 8 tasks × 9 methods (`none`, `mask`, `sl`×3, `casper`×4) = 72 runs, 64 seeds
 each (the same seeds for every method), 10M env steps per seed (`BUDGET`). Runs go to
 `runs/navix/main/` (set `RUNS_ROOT` / `RUNS_SUBDIR` to change this).
 

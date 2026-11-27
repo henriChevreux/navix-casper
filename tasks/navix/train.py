@@ -20,7 +20,6 @@ mixed in, pi = (1 - explore_eps) * q + explore_eps * Uniform(E). E = S when trai
 (so its guarantee holds), all actions without one. PPO's ratio and entropy use pi.
 
 Training loss: PPO (clipped actor + critic - entropy) + reg_lambda * reg(p, z, S), e.g.
-    masking + penalty   --model masking  --reg forbidden_mass       lambda * sum_{j not in S} p_j
     masking + SL        --model masking  --reg semantic_loss        lambda * -log sum_{j in S} p_j
     CASPER-k            --model casper_k --reg casper_restoration   lambda / 2 * ||z - p||^2
     no layer            --model none     --reg none
@@ -74,7 +73,7 @@ RATES = ("episodes", "n_rule_active", "success_rate", "violation_rate", "greedy_
 class Config:
     env_id: str = "Navix-LavaGapS7-v0"
     model: str = "casper_k"  # layer in training: none | masking | casper_k                (models/)
-    reg: str = "casper_restoration"  # none | casper_restoration | forbidden_mass | semantic_loss  (models/reg/)
+    reg: str = "casper_restoration"  # none | casper_restoration | semantic_loss  (models/reg/)
     reg_lambda: float = 1.0  # weight of the regularizer
     k: int = 2  # top-k sampling
     explore_eps: float = 0.05  # uniform exploration mixed into the behaviour policy
@@ -198,7 +197,6 @@ def make_train(cfg: Config):
         return total, dict(actor=actor, critic=critic, entropy=entropy,
                            # every regularizer is logged for every method, whichever one is trained
                            restoration=apply_reg("casper_restoration", p, z, batch["allowed"]),
-                           forbidden_mass=apply_reg("forbidden_mass", p, z, batch["allowed"]),
                            semantic_loss=apply_reg("semantic_loss", p, z, batch["allowed"]),
                            approx_kl=((ratio - 1) - (logp - batch["logq"])).mean())
 

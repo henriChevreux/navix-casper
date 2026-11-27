@@ -5,10 +5,9 @@
 For a single categorical action the constraint "a in S" has one model per allowed action, so the
 probability is the allowed mass P_S. Used with masking ("masking + semantic loss").
 
-It aims where the penalty sum_{j not in S} p_j aims (SL = -log(1 - forbidden mass)), but its gradient
-is the penalty's divided by P_S: strong while the network still favours a forbidden action, and
-like the penalty (SL ~ forbidden mass) once P_S is close to 1. Like the penalty, it is positive
-whenever a forbidden action has any probability, so it never switches off.
+SL = -log(1 - sum_{j not in S} p_j): its gradient is strong while the network still favours a
+forbidden action and shrinks as the allowed mass P_S approaches 1. It is positive whenever a
+forbidden action has any probability, so it never switches off.
 """
 from __future__ import annotations
 

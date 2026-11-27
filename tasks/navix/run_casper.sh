@@ -9,7 +9,6 @@
 #   methods  (layer in training from models/, regularizer from models/reg/)
 #            none                          no layer
 #            mask                          masking
-#            pen0.01 pen0.1 pen0.3         masking  + λ · forbidden_mass
 #            sl0.01 sl0.1 sl0.3            masking  + λ · semantic_loss
 #            casper0.3 casper1 casper3 casper10   casper_k + λ · casper_restoration
 # Method names are parsed, so other weights work too (e.g. METHODS="pen1 casper10").
@@ -34,7 +33,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 source tools/runlib.sh
 TASKS="${TASKS:-LavaGap LavaCrossingS9N1 LavaCrossingS9N2 DynamicObstacles FrozenObstacles DynamicObstaclesRandom DynamicObstacles16Random DistShift}"
-METHODS="${METHODS:-none mask pen0.01 pen0.1 pen0.3 sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3 casper10}"
+METHODS="${METHODS:-none mask sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3 casper10}"
 N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-8}"; BUDGET="${BUDGET:-10000000}"; K="${K:-2}"
 RUNS_SUBDIR="${RUNS_SUBDIR:-navix/main}"
 GPU="${GPU:-}"; MEM_GB="${MEM_GB:-1}"; HEADROOM_GB="${HEADROOM_GB:-1}"
@@ -52,11 +51,10 @@ method_flags() {  # method name -> train.py flags
   case "$1" in
     none) echo "--model none --reg none" ;;
     mask) echo "--model masking --reg none" ;;
-    pen*) [[ "${1#pen}" =~ $w ]] && echo "--model masking --reg forbidden_mass --reg-lambda ${1#pen}" ;;
     sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
     casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
     *) false ;;
-  esac || { echo "unknown method '$1' (use none, mask, pen<λ>, sl<λ>, casper<λ>)" >&2; return 1; }
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>)" >&2; return 1; }
 }
 
 train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk
