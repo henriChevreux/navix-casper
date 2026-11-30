@@ -43,6 +43,7 @@ observation).
 | `models/reg/` | The loss regularizers, one file per method: `casper_restoration.py` (½‖z − p‖²) and `semantic_loss.py` (−log Σ_{j∈S} p_j) |
 | `tasks/navix/` | The NAVIX task: environments and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` (tables and figures) |
 | `tasks/jaxtari/seaquest/` | Seaquest in [JAXtari](https://github.com/k4ntz/JAXAtari) (see [Seaquest](#seaquest-jaxtari)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
+| `tasks/pgx/seaquest/` | MinAtar Seaquest in [Pgx](https://github.com/sotetsuk/pgx) (see [MinAtar Seaquest](#minatar-seaquest-pgx)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
 | `tools/runlib.sh` | Shared helpers for the run scripts (run folders, DONE markers, locks, shared-GPU memory) |
 | `tests/` | The models (incl. a check against the PyTorch CASPER-k reference), the regularizers, the environments, a PPO smoke test |
 | `docs/` | Note: why CASPER-k's restoration is a better-aimed training signal than the penalty |
@@ -162,3 +163,31 @@ python tasks/jaxtari/seaquest/compute_metrics.py                        # report
 
 A run that runs out of GPU memory is retried with half the seeds at a time (`SEED_CHUNK`).
 
+## MinAtar Seaquest (Pgx)
+
+`tasks/pgx/seaquest/` runs the same experiment on MinAtar Seaquest, a 10×10 miniature of the game,
+implemented in JAX by [Pgx](https://github.com/sotetsuk/pgx) (`pgx-minatar`). A step is one cheap
+game frame, so runs take a fraction of the JAXtari Seaquest's time. The setup is the JAXtari task's.
+
+- **Observation:** the 10×10×10 grid flattened.
+- **Rewards:** raw.
+- **Episodes:** sticky actions 0.1, games capped at 10k steps.
+- **Grid:** 64 seeds per method.
+- **Oxygen:** 200 when full, −1 per step under water. Surfacing refills it if a diver is aboard; surfacing without a diver ends the game.
+- **Actions** (`ACTIONS`):
+  - `18` (default): the Atari set, 6 of which move up. This is our variant: a combined action such as UPLEFTFIRE does all its parts in the same step, so the submarine can move diagonally and fire while moving. The 6 basic actions reproduce Pgx's game exactly (tested).
+  - `6`: MinAtar's own set (no-op, left, up, right, down, fire).
+- **Rule** (`RULE`), at low oxygen (< 60) under water with a diver aboard:
+  - `surface` (default): an action that moves up. 6 of the 18 actions, as in JAXtari and ccn-rl.
+  - `no_down`: any action that doesn't move down.
+  - With 6 actions, `surface` leaves a single allowed action. Both layers then output it whatever the network says, so use `no_down` there.
+
+```bash
+python -m pip install -r tasks/pgx/requirements.txt
+pytest -q tests/test_pgx_seaquest.py
+
+GPUS="0 1 2" MEM_GB=10 bash tasks/pgx/seaquest/launch_casper.sh          # runs/pgx/seaquest/a18_surface/
+ACTIONS=6 RULE=no_down GPUS="0 1 2" bash tasks/pgx/seaquest/launch_casper.sh   # runs/pgx/seaquest/a6_no_down/
+tail -f runs/pgx/seaquest/a18_surface/launch_gpu*.log
+python tasks/pgx/seaquest/compute_metrics.py --runs runs/pgx/seaquest/a18_surface   # report.md + curves.png
+```

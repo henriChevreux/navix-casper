@@ -1,0 +1,4 @@
+# The Pgx tasks (tasks/pgx/). Install into the same venv as the NAVIX task:
+#   python -m pip install -r tasks/pgx/requirements.txt
+pgx>=2.6
+pgx-minatar>=0.5   # MinAtar games for Pgx
