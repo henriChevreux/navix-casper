@@ -1,0 +1,14 @@
+# The JAXtari tasks (tasks/jaxtari/). Install into the same venv as the NAVIX task, without letting pip
+# downgrade JAX: JAXtari depends on gymnax, which pins jax < 0.12, but JAXtari itself never imports
+# gymnax, so it is installed without its dependencies and these are added by hand:
+#   uv pip install --no-deps jaxtari==0.2.0
+#   uv pip install -r tasks/jaxtari/requirements.txt
+#   python -m jaxtari.install_sprites     # one-off: sprite assets (asks whether you own the Atari ROMs;
+#                                         # either answer works, the object-centric observations never use sprites)
+chex>=0.1.87
+flax
+gymnasium>=1.0
+platformdirs>=4.5
+requests
+toolz
+absl-py

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# The Seaquest experiment (JAXtari, GPU): each constraining layer (masking, CASPER-k) in training
+# and/or at inference, PPO with top-k sampling (k = 2) under the rule "surface when oxygen is low"
+# (env.py).
+#   methods  (layer in training from models/, regularizer from models/reg/)
+#            none                                 no layer
+#            mask                                 masking
+#            sl0.01 sl0.1 sl0.3                   masking  + λ · semantic_loss
+#            casper0.3 casper1 casper3 casper10   casper_k + λ · casper_restoration
+# Method names are parsed, so other weights work too (e.g. METHODS="sl1 casper30").
+# Every run is evaluated at inference with no layer, with masking and with CASPER-k (final
+# evaluation and training curves): Inference-Only (the `none` run) | Train-Only | Train + Inference.
+# One run = one method, N_SEEDS seeds (0 .. N_SEEDS-1, the same for every method, so methods are
+# paired seed by seed), trained SEED_CHUNK at a time in one process, under
+# $RUNS_ROOT/$RUNS_SUBDIR/<method>/ (results.npz, config.json, train.log). When the grid is done,
+# compute_metrics.py writes the report and the training-curve figure there.
+# GPU (optional) pins the runs to that GPU, which is shared: each run waits until it has
+# MEM_GB + HEADROOM_GB free, then reserves MEM_GB up front. A run that still hits a GPU memory
+# error is retried with half the seed chunk (up to 4 attempts). Several copies can work through
+# the grid at once (one per GPU, see launch_casper.sh): a run being trained by one is skipped by
+# the others; finished runs (DONE) are skipped, so relaunching resumes.
+# Env: GPU, MEM_GB, HEADROOM_GB, METHODS, N_SEEDS, SEED_CHUNK, BUDGET, K, TRAIN_ARGS (extra
+# train.py flags), RUNS_ROOT, RUNS_SUBDIR (default jaxtari/seaquest/main), DRY_RUN, FORCE.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"; cd "$ROOT"
+source tools/runlib.sh
+METHODS="${METHODS:-none mask sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3 casper10}"
+N_SEEDS="${N_SEEDS:-32}"; SEED_CHUNK="${SEED_CHUNK:-32}"; BUDGET="${BUDGET:-10000000}"; K="${K:-2}"
+RUNS_SUBDIR="${RUNS_SUBDIR:-jaxtari/seaquest/main}"
+GPU="${GPU:-}"; MEM_GB="${MEM_GB:-10}"; HEADROOM_GB="${HEADROOM_GB:-1}"
+read -r -a train_args <<< "${TRAIN_ARGS:-}"
+export PYTHONUNBUFFERED=1
+if [[ -n "$GPU" ]]; then export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"; fi
+
+method_flags() {  # method name -> train.py flags
+  local w='^[0-9]*\.?[0-9]+$'
+  case "$1" in
+    none) echo "--model none --reg none" ;;
+    mask) echo "--model masking --reg none" ;;
+    sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
+    casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
+    *) false ;;
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>)" >&2; return 1; }
+}
+
+train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk
+  local dir=$1; shift
+  local chunk=$SEED_CHUNK attempt from rc=1
+  for attempt in 1 2 3 4; do
+    [[ -n "$GPU" ]] && gpu_reserve "$GPU" "$MEM_GB" "$HEADROOM_GB"
+    from=$(( $(wc -l < "$dir/train.log") + 1 ))
+    "$PY" tasks/jaxtari/seaquest/train.py "$@" --seed-chunk "$chunk" --out "$dir" && return 0
+    rc=$?
+    tail -n "+$from" "$dir/train.log" | grep -qiE "$GPU_MEMORY_ERRORS" || return "$rc"
+    chunk=$(( chunk > 1 ? chunk / 2 : 1 ))
+    echo "# GPU memory error (attempt $attempt): retrying with --seed-chunk $chunk"
+    sleep $(( attempt > 1 ? 60 : 5 ))
+  done
+  return "$rc"
+}
+
+for m in $METHODS; do method_flags "$m" > /dev/null || exit 1; done
+echo "[$(date +%T)] seaquest (jaxtari) | methods: $METHODS | $N_SEEDS seeds, $BUDGET steps | gpu ${GPU:-default}"
+
+for m in $METHODS; do
+  dir="$RUNS_ROOT/$RUNS_SUBDIR/$m"
+  read -r -a flags <<< "$(method_flags "$m")"
+  # wait for GPU memory before claiming the run, so a busy GPU doesn't hold a run another GPU could take
+  [[ -n "$GPU" && ! -f "$dir/DONE" && "${DRY_RUN:-0}" != 1 ]] && gpu_wait "$GPU" "$(awk -v a="$MEM_GB" -v b="$HEADROOM_GB" 'BEGIN { print a + b }')"
+  run_one "$dir" train_run "$dir" "${flags[@]}" --k "$K" --budget "$BUDGET" --seeds "$N_SEEDS" "${train_args[@]}"
+done
+
+if [[ "${DRY_RUN:-0}" != 1 ]]; then
+  "$PY" tasks/jaxtari/seaquest/compute_metrics.py --runs "$RUNS_ROOT/$RUNS_SUBDIR" > /dev/null \
+    && echo "[$(date +%T)] report: $RUNS_ROOT/$RUNS_SUBDIR/report.md"
+fi
+finish_runs

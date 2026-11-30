@@ -42,6 +42,7 @@ observation).
 | `models/` | The models, one file per method: `masking.py` and `casper_k.py` (the CASPER-k projection), plus `topk.py` (top-k helpers shared by both) |
 | `models/reg/` | The loss regularizers, one file per method: `casper_restoration.py` (½‖z − p‖²) and `semantic_loss.py` (−log Σ_{j∈S} p_j) |
 | `tasks/navix/` | The NAVIX task: environments and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` (tables and figures) |
+| `tasks/jaxtari/seaquest/` | Seaquest in [JAXtari](https://github.com/k4ntz/JAXAtari) (see [Seaquest](#seaquest-jaxtari)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
 | `tools/runlib.sh` | Shared helpers for the run scripts (run folders, DONE markers, locks, shared-GPU memory) |
 | `tests/` | The models (incl. a check against the PyTorch CASPER-k reference), the regularizers, the environments, a PPO smoke test |
 | `docs/` | Note: why CASPER-k's restoration is a better-aimed training signal than the penalty |
@@ -125,3 +126,39 @@ One run by hand:
 python tasks/navix/train.py --env-id Navix-Dynamic-Obstacles-6x6-v0 --model casper_k \
     --reg casper_restoration --reg-lambda 1 --seeds 8 --out runs/test   # every Config field is a flag
 ```
+
+## Seaquest (JAXtari)
+
+`tasks/jaxtari/seaquest/` runs the same experiment on Atari Seaquest, re-implemented in JAX by
+[JAXtari](https://github.com/k4ntz/JAXAtari). The whole training loop runs on the GPU, as with
+NAVIX. JAXtari is not the ALE emulator: its dynamics and scores are close to the original game's,
+not identical.
+
+- **Rule** (ccn-rl's `seaquest_low_oxygen_go_up`): when the oxygen is low (0 < oxygen < 20) and the
+  submarine is under water and not in a death animation, the action must move up (UP, UPRIGHT,
+  UPLEFT and their FIRE variants). It is read from the game state. The extra conditions keep the
+  rule off while the oxygen refills at the surface after a respawn and while the submarine explodes.
+- **Env:** JAXtari's standard Atari stack:
+  - all 18 actions, sticky actions 0.25, 4 frames per step;
+  - object-centric observations (4 stacked frames × 284 features, scaled to [0, 1]);
+  - rewards clipped to their sign for training (scores logged raw);
+  - episodic life in training; games capped at 27k steps.
+- **The rest is the NAVIX setup:**
+  - the same methods, top-k sampling (k = 2), 5% uniform exploration over S, regularizers, PPO loss, three settings;
+  - the score replaces the success rate;
+  - the same network shape (separate actor and critic, 2 tanh layers, here 256 units);
+  - 64 envs × 128 steps per update; 32 seeds per method, all trained at once; 10M agent steps per seed.
+- **Evaluation:** one full game per env (64 games at the end, 16 every 50 updates), with each inference layer.
+
+```bash
+uv pip install --no-deps jaxtari==0.2.0 && uv pip install -r tasks/jaxtari/requirements.txt
+python -m jaxtari.install_sprites          # one-off
+pytest -q tests/test_jaxtari_seaquest.py
+
+GPUS="0 1 2" MEM_GB=10 bash tasks/jaxtari/seaquest/launch_casper.sh     # detached, one worker per GPU
+tail -f runs/jaxtari/seaquest/main/launch_gpu*.log
+python tasks/jaxtari/seaquest/compute_metrics.py                        # report.md + curves.png
+```
+
+A run that runs out of GPU memory is retried with half the seeds at a time (`SEED_CHUNK`).
+
