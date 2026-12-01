@@ -44,6 +44,7 @@ observation).
 | `tasks/navix/` | The NAVIX task: environments and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` (tables and figures) |
 | `tasks/jaxtari/seaquest/` | Seaquest in [JAXtari](https://github.com/k4ntz/JAXAtari) (see [Seaquest](#seaquest-jaxtari)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
 | `tasks/pgx/seaquest/` | MinAtar Seaquest in [Pgx](https://github.com/sotetsuk/pgx) (see [MinAtar Seaquest](#minatar-seaquest-pgx)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
+| `tasks/pgx/asterix/` | MinAtar Asterix in Pgx (see [MinAtar Asterix](#minatar-asterix-pgx)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
 | `tools/runlib.sh` | Shared helpers for the run scripts (run folders, DONE markers, locks, shared-GPU memory) |
 | `tests/` | The models (incl. a check against the PyTorch CASPER-k reference), the regularizers, the environments, a PPO smoke test |
 | `docs/` | Note: why CASPER-k's restoration is a better-aimed training signal than the penalty |
@@ -194,3 +195,28 @@ tail -f runs/pgx/seaquest/a18_surface/launch_gpu*.log
 bash tools/progress.sh runs/pgx/seaquest/a18_surface                     # status of every run
 python tasks/pgx/seaquest/compute_metrics.py --runs runs/pgx/seaquest/a18_surface   # report.md + curves.png
 ```
+
+## MinAtar Asterix (Pgx)
+
+`tasks/pgx/asterix/` runs the same experiment on MinAtar Asterix (`pgx-minatar`). The setup is the MinAtar Seaquest task's.
+
+- **Game:** the player moves on an 8-row board while enemies and gold cross the rows. Touching an enemy ends the game; gold gives +1.
+- **Observation and actions:** a 10×10×4 grid; 5 actions (no-op and the 4 directions).
+- **Rule** (MinAtar's version of NAVIX's "never move forward into a hazard"): never take an action that ends the step on an enemy. That means an enemy is on the destination cell, or will move onto it this step.
+  - It is exactly Pgx's collision test, so a violation is a death.
+  - It doesn't cover enemies that spawn at the edge in the same step, which is random: about 9% of deaths in random play.
+  - If every action is fatal, the rule is lifted.
+- **k = 3 by default (`K`):**
+  - When the rule applies, it forbids one action on 93% of those steps, so at least 3 actions are allowed on 98.5% of them. CASPER-k then picks the top 3 among the allowed moves.
+  - `K=4` is the NAVIX-like choice (k = |A| − 1).
+- **Grid:** 11 methods (with `sl1`, `casper30` and `casper100`), 64 seeds, 10M steps.
+
+```bash
+python -m pip install -r tasks/pgx/requirements.txt
+pytest -q tests/test_pgx_asterix.py
+
+GPUS="0 1 2" MEM_GB=20 bash tasks/pgx/asterix/launch_casper.sh       # one worker per GPU -> runs/pgx/asterix/k3/
+bash tools/progress.sh runs/pgx/asterix/k3
+python tasks/pgx/asterix/compute_metrics.py --runs runs/pgx/asterix/k3
+```
+
