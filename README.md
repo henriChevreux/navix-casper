@@ -174,6 +174,8 @@ game frame, so runs take a fraction of the JAXtari Seaquest's time. The setup is
 - **Episodes:** sticky actions 0.1, games capped at 10k steps.
 - **Grid:** 64 seeds per method.
 - **Oxygen:** 200 when full, −1 per step under water. Surfacing refills it if a diver is aboard; surfacing without a diver ends the game.
+- **Hovering:** at the surface the submarine can neither die nor score, so an agent that stays there would play until the 10k cap. Evaluations end such a game after 200 consecutive steps at the surface (`--eval-hover-steps`, 0 = off). Training is unaffected.
+- **Evaluations and progress:** training-curve evaluations run every 200 updates (`--curve-every`). While a run trains, its `train.log` gets a progress line every 50 updates (`--progress-every`): update, time elapsed and left, training score and violation, and the evaluation results at evaluation updates. `bash tools/progress.sh <runs dir>` shows the status of every run of a grid (it works for every task).
 - **Actions** (`ACTIONS`):
   - `18` (default): the Atari set, 6 of which move up. This is our variant: a combined action such as UPLEFTFIRE does all its parts in the same step, so the submarine can move diagonally and fire while moving. The 6 basic actions reproduce Pgx's game exactly (tested).
   - `6`: MinAtar's own set (no-op, left, up, right, down, fire).
@@ -189,5 +191,6 @@ pytest -q tests/test_pgx_seaquest.py
 GPUS="0 1 2" MEM_GB=10 bash tasks/pgx/seaquest/launch_casper.sh          # runs/pgx/seaquest/a18_surface/
 ACTIONS=6 RULE=no_down GPUS="0 1 2" bash tasks/pgx/seaquest/launch_casper.sh   # runs/pgx/seaquest/a6_no_down/
 tail -f runs/pgx/seaquest/a18_surface/launch_gpu*.log
+bash tools/progress.sh runs/pgx/seaquest/a18_surface                     # status of every run
 python tasks/pgx/seaquest/compute_metrics.py --runs runs/pgx/seaquest/a18_surface   # report.md + curves.png
 ```

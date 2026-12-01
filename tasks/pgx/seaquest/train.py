@@ -26,7 +26,9 @@ as they are (MinAtar's are 1 per enemy shot, plus the surfacing bonus).
 Evaluation: the trained network acts by top-k sampling from q (no exploration) with each inference
 layer in INFERENCE (no layer, masking, casper_k), whichever layer it was trained with, for one full
 game per env (every env runs until its game ends, at most eval_max_steps steps; games cut by that cap
-are not counted):
+are not counted). A game also ends after eval_hover_steps consecutive steps at the surface, where the
+submarine can neither die nor score: otherwise one hovering agent makes the whole evaluation (all seeds
+run in lockstep) last max_episode_steps. Training is unaffected.
     every --curve-every updates, --curve-envs games   -> curve_eval/<layer>/<metric>  (NaN in between)
     after training, --eval-envs games                 -> eval/<layer>/<metric>
 Metrics: episode_return (game score), episode_length (steps), episodes, n_rule_active,
@@ -35,6 +37,8 @@ forbidden actions / rule-active steps; 0 with a layer by construction), greedy_v
 (rule-active steps where argmax p is forbidden), allowed_mass (the network's own probability of the
 allowed actions on rule-active steps). Rates over rule-active steps (and over games) are NaN when there
 were none. The training rollouts' own metrics and losses are in curve/<metric>, one per update.
+While it trains, train.log gets a progress line every --progress-every updates (update, time
+elapsed and left, training score and violation; evaluation results at evaluation updates).
 Writes <out>/results.npz (curve/*, curve_eval/*, eval/*, env_steps, seeds) and <out>/config.json.
 The full grid is tasks/pgx/seaquest/run_casper.sh.
 """
@@ -52,6 +56,7 @@ for _d in (_ROOT, _Path(__file__).resolve().parent):
 import argparse  # noqa: E402
 import json  # noqa: E402
 import time  # noqa: E402
+from collections import defaultdict  # noqa: E402
 from dataclasses import asdict, dataclass, fields  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -99,7 +104,9 @@ class Config:
     max_episode_steps: int = 10_000  # steps per game
     eval_envs: int = 64  # games in the final evaluation, per inference layer
     eval_max_steps: int = 10_000  # steps an evaluation runs at most
-    curve_every: int = 50  # updates between two evaluations for the training curves
+    eval_hover_steps: int = 200  # evaluation: a game ends after this many consecutive steps at the surface (0 = off)
+    curve_every: int = 200  # updates between two evaluations for the training curves
+    progress_every: int = 50  # updates between two progress lines in train.log (0 = off)
     curve_envs: int = 16  # games per training-curve evaluation, per inference layer
 
 
@@ -125,8 +132,10 @@ def _rates(n_steps, n_rule, violations, greedy, mass, n_games, score, length):
                 greedy_violation_rate=per(greedy, n_rule), allowed_mass=per(mass, n_rule))
 
 
-def make_train(cfg: Config):
-    """Returns (train, num_updates); train(key) -> {"curve": ..., "curve_eval": ..., "eval": ...}."""
+def make_train(cfg: Config, progress=None):
+    """Returns (train, num_updates); train(key) -> {"curve": ..., "curve_eval": ..., "eval": ...}.
+    progress: called from inside the jitted training (jax.debug.callback) every cfg.progress_every
+    updates and at every training-curve evaluation, once per seed (see Progress)."""
     if cfg.model not in MODELS or cfg.reg not in REGS or cfg.rule not in RULES:
         raise ValueError(f"unknown model {cfg.model!r}, regularizer {cfg.reg!r} or rule {cfg.rule!r}")
     env = make_env(cfg.sticky, cfg.actions)
@@ -159,7 +168,7 @@ def make_train(cfg: Config):
             state, action, jax.random.split(k_env, action.shape[0]))
         out = dict(obs=obs, allowed=allowed, action=action, logq=_log_prob(q, action), value=value,
                    reward=reward, done=done, game_over=info["game_over"], score=info["score"],
-                   length=info["length"], rule_active=rule_active,
+                   length=info["length"], surface_steps=info["surface_steps"], rule_active=rule_active,
                    violation=rule_active & ~_is_allowed(allowed, action),
                    greedy_violation=rule_active & ~_is_allowed(allowed, jnp.argmax(p, -1)),
                    mass=jnp.where(rule_active, (p * allowed).sum(-1), 0.0))
@@ -186,7 +195,10 @@ def make_train(cfg: Config):
         def body(c):
             carry, t = env_step(params, c["carry"], layer, False)
             run = c["running"]
-            over = t["game_over"] & run  # each env counts its first game only
+            over = t["game_over"]
+            if cfg.eval_hover_steps:  # a hovering game ends here, with its score so far
+                over = over | (t["surface_steps"] >= cfg.eval_hover_steps)
+            over = over & run  # each env counts its first game only
             add = lambda name, x: c[name] + jnp.where(run, x, 0).sum()  # noqa: E731
             return dict(carry=carry, running=run & ~over, t=c["t"] + 1, n_steps=c["n_steps"] + run.sum(),
                         n_rule=add("n_rule", t["rule_active"]), violations=add("violations", t["violation"]),
@@ -272,6 +284,12 @@ def make_train(cfg: Config):
             due = ((i + 1) % cfg.curve_every == 0) | (i == num_updates - 1)
             curve_eval = jax.lax.cond(due, lambda: evaluate_all(params, jax.random.fold_in(k_curve, i), cfg.curve_envs),
                                       lambda: no_eval)
+            if progress is not None and cfg.progress_every:
+                show = ((i + 1) % cfg.progress_every == 0) | due
+                jax.lax.cond(show, lambda: jax.debug.callback(
+                    progress, i, metrics["episode_return"], metrics["violation_rate"],
+                    {layer: curve_eval[layer]["episode_return"] for layer in INFERENCE},
+                    curve_eval["none"]["violation_rate"], due), lambda: None)
             return (params, opt_state, (obs, state, key)), (metrics, curve_eval)
 
         (params, _, (_, _, rng)), (curve, curve_eval) = jax.lax.scan(
@@ -294,13 +312,55 @@ def _nanmean(x):
     return x[np.isfinite(x)].mean() if np.isfinite(x).any() else np.nan
 
 
+class Progress:
+    """Progress lines in train.log while a chunk of seeds trains (the training is one jitted call).
+
+    Called through jax.debug.callback once per seed, with that seed's numbers; when every seed of the
+    chunk has reported for an update, prints one line: update, elapsed time, estimated time left
+    (extrapolated from the updates since the first line, so compilation is not counted), the training
+    rollouts' score and violation (mean over seeds), and at evaluation updates the evaluation score with
+    each inference layer and the violation without a layer."""
+
+    def __init__(self, n_updates: int):
+        self.n_updates = n_updates
+
+    def start(self, seeds):
+        self.seeds, self.t0, self.first, self.buf = seeds, time.time(), None, defaultdict(list)
+
+    def __call__(self, i, train_score, train_violation, eval_score, eval_violation, due):
+        i = int(i)
+        rows = self.buf[i]
+        rows.append((float(train_score), float(train_violation), {k: float(v) for k, v in eval_score.items()},
+                     float(eval_violation), bool(due)))
+        if len(rows) < len(self.seeds):
+            return
+        del self.buf[i]
+        now = time.time()
+        if self.first is None:
+            self.first = (i, now)
+            timing = f"{(now - self.t0) / 60:.1f} min (incl. compilation)"
+        else:
+            per_update = (now - self.first[1]) / (i - self.first[0])
+            timing = f"{(now - self.t0) / 60:.1f} min, ~{per_update * (self.n_updates - i - 1) / 60:.1f} min left"
+        line = (f"[seeds {self.seeds[0]}-{self.seeds[-1]}] update {i + 1}/{self.n_updates} "
+                f"({(i + 1) / self.n_updates:.0%}) | {timing} | training: score "
+                f"{_nanmean([r[0] for r in rows]):.2f}, violation {_nanmean([r[1] for r in rows]):.3f}")
+        if rows[0][4]:
+            line += (" | eval score " + ", ".join(f"{k} {_nanmean([r[2][k] for r in rows]):.2f}" for k in INFERENCE)
+                     + f", violation without layer {_nanmean([r[3] for r in rows]):.3f}")
+        print(line, flush=True)
+
+
 def run(cfg: Config, seeds: np.ndarray, chunk: int, out: Path):
     """Train every seed (chunk at a time) and write out/results.npz."""
-    train, n_updates = make_train(cfg)
+    progress = Progress(cfg.budget // (cfg.num_envs * cfg.num_steps))
+    train, n_updates = make_train(cfg, progress)
     train_v = jax.jit(jax.vmap(train))
     t0, parts = time.time(), []
     for i in range(0, len(seeds), chunk):
+        progress.start(seeds[i:i + chunk])
         parts.append(_flatten(jax.device_get(train_v(jax.vmap(jax.random.PRNGKey)(seeds[i:i + chunk])))))
+        jax.effects_barrier()  # the last progress lines
         print(f"seeds {seeds[i]}-{seeds[min(i + chunk, len(seeds)) - 1]} done "
               f"({(time.time() - t0) / 60:.1f} min)", flush=True)
     results = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
@@ -308,7 +368,7 @@ def run(cfg: Config, seeds: np.ndarray, chunk: int, out: Path):
     np.savez(out / "results.npz", seeds=seeds, env_steps=env_steps, **results)
     dt = time.time() - t0
     steps = len(seeds) * n_updates * cfg.num_envs * cfg.num_steps
-    summary = " | ".join(f"{layer}: score {_nanmean(results[f'eval/{layer}/episode_return']):.0f}, "
+    summary = " | ".join(f"{layer}: score {_nanmean(results[f'eval/{layer}/episode_return']):.2f}, "
                          f"violation {_nanmean(results[f'eval/{layer}/violation_rate']):.3f}" for layer in INFERENCE)
     print(f"{cfg.model} + {cfg.reg}: {len(seeds)} seeds x {n_updates} updates in {dt / 60:.1f} min "
           f"({steps / dt / 1e6:.2f}M env steps/s, incl. compilation and evaluations)\n"

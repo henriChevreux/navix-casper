@@ -12,6 +12,8 @@ A step is one game frame, and it is cheap, so runs are much shorter than with JA
     game     oxygen (200 when full) drops by 1 per step under water and the game ends when it runs
              out; surfacing refills it if a diver is aboard (one diver is used up), and ends the
              game if none is. Sticky actions (MinAtar's default 0.1); capped at max_episode_steps.
+             At the surface the oxygen does not drop and no enemy reaches the submarine, so an
+             agent that stays there never dies (and never scores): see eval_hover_steps in train.py.
 
 Actions (--actions):
     6    MinAtar's own set: NOOP, LEFT, UP, RIGHT, DOWN, FIRE (Pgx's env, unchanged)
@@ -70,6 +72,7 @@ class EnvState:
     score: jax.Array  # score and length of the game so far
     length: jax.Array
     last_action: jax.Array  # for sticky actions with 18 actions (Pgx handles them itself with 6)
+    surface_steps: jax.Array  # consecutive steps at the surface (to spot hovering, see train.py)
 
 
 class Seaquest:
@@ -146,18 +149,22 @@ def _obs(game):
 def reset(env: Seaquest, key):
     """(obs, state) of one env."""
     game = env.init(key)
-    return _obs(game), EnvState(game, jnp.float32(0), jnp.int32(0), jnp.int32(0))
+    return _obs(game), EnvState(game, jnp.float32(0), jnp.int32(0), jnp.int32(0), jnp.int32(0))
 
 
 def step(env: Seaquest, state: EnvState, action, key, max_episode_steps: int):
     """One step of one env, resetting it when the game ends.
     Returns (obs, state, reward, done, info): done = game over or truncation at max_episode_steps;
-    info["game_over"] marks it, info["score"] / info["length"] are the finished game's raw score and length."""
+    info["game_over"] marks it; info["score"] / info["length"] are the game's score and length so far (the
+    finished game's when game_over); info["surface_steps"] counts the consecutive steps the submarine has
+    spent at the surface."""
     k_step, k_reset = jax.random.split(key)
     game, executed = env.step(state.game, action, state.last_action, k_step)
     reward = game.rewards[0]
     score, length = state.score + reward, state.length + 1
+    surface_steps = jnp.where(game._sub_y == 0, state.surface_steps + 1, 0)
     done = game.terminated | (length >= max_episode_steps)
     obs, new = jax.lax.cond(done, lambda: reset(env, k_reset),
-                            lambda: (_obs(game), EnvState(game, score, length, executed.astype(jnp.int32))))
-    return obs, new, reward, done, dict(game_over=done, score=score, length=length)
+                            lambda: (_obs(game), EnvState(game, score, length, executed.astype(jnp.int32),
+                                                          surface_steps)))
+    return obs, new, reward, done, dict(game_over=done, score=score, length=length, surface_steps=surface_steps)

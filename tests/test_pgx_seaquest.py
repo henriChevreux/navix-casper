@@ -96,6 +96,19 @@ def test_18_actions_sticky():
     assert int(g[-1]._sub_y) == 0
 
 
+def test_surface_steps():
+    """Consecutive steps at the surface are counted (the submarine starts there), and reset on diving.
+    (Coming back up without a diver would end the game in MinAtar, so the sequence stays under water.)"""
+    env = sq.make_env(sticky=0.0, actions=18)
+    _, state = sq.reset(env, jax.random.PRNGKey(0))
+    step = jax.jit(lambda s, a, k: sq.step(env, s, a, k, 10_000))
+    counts = []
+    for i, a in enumerate(["NOOP", "UP", "FIRE", "UPFIRE", "DOWN", "DOWN", "UP"]):
+        _, state, _, _, info = step(state, jnp.int32(A18[a]), jax.random.PRNGKey(i))
+        counts.append(int(info["surface_steps"]))
+    assert counts == [1, 2, 3, 4, 0, 0, 0]
+
+
 def test_env_step_and_autoreset():
     env = sq.make_env()
     obs, state = sq.reset(env, jax.random.PRNGKey(0))
@@ -111,12 +124,14 @@ def test_env_step_and_autoreset():
 @pytest.mark.parametrize("actions,rule", [(18, "surface"), (6, "no_down")])
 def test_tiny_run(tmp_path, actions, rule):
     cfg = sq_train.Config(model="casper_k", reg="casper_restoration", actions=actions, rule=rule, budget=1024,
-                          num_envs=8, num_steps=32, curve_every=2, curve_envs=4, eval_envs=4, eval_max_steps=500)
+                          num_envs=8, num_steps=32, curve_every=2, curve_envs=4, eval_envs=4, eval_max_steps=500,
+                          eval_hover_steps=50)
     sq_train.run(cfg, np.arange(2), 2, tmp_path)
     d = np.load(tmp_path / "results.npz")
     assert d["env_steps"].tolist() == [256, 512, 768, 1024]
     for layer in sq_train.INFERENCE:
         assert d[f"eval/{layer}/episodes"].shape == (2,)
+        assert (d[f"eval/{layer}/episode_length"] <= 500).all()
         assert np.isfinite(d[f"curve_eval/{layer}/n_rule_active"]).sum(1).tolist() == [2, 2]  # updates 2 and 4
         if layer != "none":  # a layer never executes a forbidden action
             assert np.nan_to_num(d[f"eval/{layer}/violation_rate"]).max() == 0
