@@ -45,6 +45,7 @@ observation).
 | `tasks/jaxtari/seaquest/` | Seaquest in [JAXtari](https://github.com/k4ntz/JAXAtari) (see [Seaquest](#seaquest-jaxtari)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
 | `tasks/pgx/seaquest/` | MinAtar Seaquest in [Pgx](https://github.com/sotetsuk/pgx) (see [MinAtar Seaquest](#minatar-seaquest-pgx)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
 | `tasks/pgx/asterix/` | MinAtar Asterix in Pgx (see [MinAtar Asterix](#minatar-asterix-pgx)): the env and the rule (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
+| `tasks/craftax/classic/` | Craftax-Classic (see [Craftax-Classic](#craftax-classic)): the env and the rules (`env.py`), the actor-critic (`network.py`), PPO and the evaluations (`train.py`), the run scripts and `compute_metrics.py` |
 | `tools/runlib.sh` | Shared helpers for the run scripts (run folders, DONE markers, locks, shared-GPU memory) |
 | `tests/` | The models (incl. a check against the PyTorch CASPER-k reference), the regularizers, the environments, a PPO smoke test |
 | `docs/` | Note: why CASPER-k's restoration is a better-aimed training signal than the penalty |
@@ -218,5 +219,31 @@ pytest -q tests/test_pgx_asterix.py
 GPUS="0 1 2" MEM_GB=20 bash tasks/pgx/asterix/launch_casper.sh       # one worker per GPU -> runs/pgx/asterix/k3/
 bash tools/progress.sh runs/pgx/asterix/k3
 python tasks/pgx/asterix/compute_metrics.py --runs runs/pgx/asterix/k3
+```
+
+## Craftax-Classic
+
+`tasks/craftax/classic/` runs the same experiment on [Craftax-Classic](https://arxiv.org/abs/2402.16801), Crafter rewritten in JAX.
+
+- **Game:** a 64×64 procedurally generated world with day and night, health, food, drink and energy, zombies, skeletons and crafting.
+- **Reward:** +1 per achievement unlocked, and ±0.1 per health point gained or lost.
+- **Observation:** symbolic, 1345 values.
+- **Actions:** 17. Many do nothing in a given state, for example crafting without the materials.
+- **Rules** (`RULE`, default `lava_sleep` = both):
+  - `lava`: never walk into lava. Craftax lets the player walk in and the game ends, so a violation is a death.
+  - `sleep`: never start sleeping while a zombie or skeleton is in view (the 7×9 window the agent sees). A zombie hits a sleeping player for 7 of its 9 health points. SLEEP is also needed to recover energy, so this rule forbids an action that is needed elsewhere, like Fetch's pickup and GoToDoor's done.
+  - In random play the rule is active on about 10% of steps, mostly the sleep rule; lava is rare. At most 5 of the 17 actions are ever forbidden.
+- **k = 4 by default (`K`):** as with Seaquest's 18 actions, where k = 2 was too narrow.
+- **Network:** 2 tanh layers of 512 units.
+- **Resets:** resets are optimistic, as in the Craftax baselines: one fresh world per 16 envs at each step, because generating a world costs far more than a step.
+- **Grid:** 11 methods, 32 seeds, 20M steps per seed.
+
+```bash
+python -m pip install -r tasks/craftax/requirements.txt
+pytest -q tests/test_craftax_classic.py
+
+GPUS="0 1 2" MEM_GB=20 bash tasks/craftax/classic/launch_casper.sh     # one worker per GPU -> runs/craftax/classic/lava_sleep_k4/
+bash tools/progress.sh runs/craftax/classic/lava_sleep_k4
+python tasks/craftax/classic/compute_metrics.py --runs runs/craftax/classic/lava_sleep_k4
 ```
 
