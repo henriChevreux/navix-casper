@@ -59,8 +59,9 @@ finish_runs() {
 
 # ---- shared GPUs ---------------------------------------------------------------
 # The GPUs are shared with other users, so a run waits until its GPU has enough
-# free memory, then has JAX reserve its share up front so nobody can take it
-# mid-run. A run that still hits a GPU memory error is retried by the caller
+# free memory. With MEM_GB > 0, JAX then reserves that share up front so nobody can
+# take it mid-run; with MEM_GB = 0 (the default) nothing is reserved and JAX takes
+# memory as the run needs it. A run that still hits a GPU memory error is retried by the caller
 # (see tasks/navix/run_casper.sh) with fewer seeds at a time.
 GPU_MEMORY_ERRORS='resource_exhausted|out of memory|cusolver internal error|cublas_status_alloc_failed|cublas_status_not_initialized|cuda_error_out_of_memory|cudnn_status_alloc_failed'
 
@@ -82,14 +83,16 @@ gpu_wait() {  # GPU NEED_GB: block until the GPU has NEED_GB free (returns at on
 }
 
 gpu_reserve() {  # GPU MEM_GB HEADROOM_GB: wait for MEM_GB + HEADROOM_GB free, then have JAX reserve MEM_GB
+  # MEM_GB = 0: no reservation; JAX allocates GPU memory as the run needs it (no cap)
   gpu_wait "$1" "$(awk -v a="$2" -v b="$3" 'BEGIN { print a + b }')"
   local free total
-  if read -r free total < <(gpu_memory "$1") && [[ -n "$total" ]]; then
+  if awk -v m="$2" 'BEGIN { exit !(m > 0) }' && read -r free total < <(gpu_memory "$1") && [[ -n "$total" ]]; then
     export XLA_PYTHON_CLIENT_PREALLOCATE=true
     XLA_PYTHON_CLIENT_MEM_FRACTION=$(awk -v m="$2" -v t="$total" \
       'BEGIN { f = m * 1024 / t + 0.002; if (f > 0.9) f = 0.9; printf "%.4f", f }')
     export XLA_PYTHON_CLIENT_MEM_FRACTION
   else
     export XLA_PYTHON_CLIENT_PREALLOCATE=false
+    unset XLA_PYTHON_CLIENT_MEM_FRACTION
   fi
 }

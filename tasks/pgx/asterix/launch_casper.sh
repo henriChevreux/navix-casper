@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Start the MinAtar Asterix grid (run_casper.sh) detached: it keeps running after the SSH session
 # closes. One worker per GPU in GPUS; the workers share the grid (a run being trained by one is
-# skipped by the others), each reserving MEM_GB on its GPU per run. Finished runs (DONE) are
+# skipped by the others), each reserving MEM_GB on its GPU per run (default 0: no reservation). Finished runs (DONE) are
 # skipped, so relaunching resumes.
 # Worker logs: $RUNS_ROOT/$RUNS_SUBDIR/launch_gpu<g>_<time>.log; per-run logs are each run folder's
 # train.log. Other env (METHODS, N_SEEDS, SEED_CHUNK, BUDGET, HEADROOM_GB, TRAIN_ARGS, ...) is
 # passed through to run_casper.sh.
-# Usage:  GPUS="0 1 2" MEM_GB=10 [K=4] bash tasks/pgx/asterix/launch_casper.sh
+# Usage:  GPUS="0 1 2" [K=4] bash tasks/pgx/asterix/launch_casper.sh
 #   progress:  tail -f runs/pgx/asterix/k3/launch_gpu*.log
 #   stop:      for f in runs/pgx/asterix/k3/launch_gpu*.pid; do kill -- -$(cat $f); done
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"; cd "$ROOT"
 RUNS_ROOT="${RUNS_ROOT:-$ROOT/runs}"
 GPUS="${GPUS:-0 1 2}"; GPUS="${GPUS//,/ }"
-MEM_GB="${MEM_GB:-10}"
+MEM_GB="${MEM_GB:-0}"
 K="${K:-3}"; export K
 RUNS_SUBDIR="${RUNS_SUBDIR:-pgx/asterix/k$K}"
 out="$RUNS_ROOT/$RUNS_SUBDIR"; mkdir -p "$out"

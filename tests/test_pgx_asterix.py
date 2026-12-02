@@ -107,3 +107,23 @@ def test_tiny_run(tmp_path):
             assert np.nan_to_num(d[f"eval/{layer}/violation_rate"]).max() == 0
     assert np.nan_to_num(d["curve/violation_rate"]).max() == 0  # trained with a layer
     assert np.isfinite(d["curve/actor"]).all()
+
+
+@pytest.mark.parametrize("gate", ["loss", "layer"])
+def test_tiny_run_gate(tmp_path, gate):
+    """The gate keeps the guarantee and only removes restoration (never adds any)."""
+    cfg = ax_train.Config(model="casper_k", reg="casper_restoration", casper_gate=gate, budget=1024, num_envs=8,
+                          num_steps=32, curve_every=2, curve_envs=4, eval_envs=4, eval_max_steps=500)
+    ax_train.run(cfg, np.arange(2), 2, tmp_path)
+    d = np.load(tmp_path / "results.npz")
+    assert np.nan_to_num(d["eval/casper_k/violation_rate"]).max() == 0
+    assert np.nan_to_num(d["curve/violation_rate"]).max() == 0
+    assert (d["curve/restoration"] <= d["curve/restoration_all_steps"] + 1e-9).all()
+    np.testing.assert_allclose(d["curve/restoration"], d["curve/restoration_rule_active"], rtol=1e-6)
+    if gate == "layer":  # z = p on steps with nothing forbidden, so the two coincide
+        np.testing.assert_allclose(d["curve/restoration"], d["curve/restoration_all_steps"], rtol=1e-6)
+
+
+def test_gate_needs_casper():
+    with pytest.raises(ValueError):
+        ax_train.make_train(ax_train.Config(model="masking", reg="none", casper_gate="loss"))

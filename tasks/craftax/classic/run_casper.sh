@@ -15,7 +15,7 @@
 # $RUNS_ROOT/$RUNS_SUBDIR/<method>/ (results.npz, config.json, train.log). When the grid is done,
 # compute_metrics.py writes the report and the training-curve figure there.
 # GPU (optional) pins the runs to that GPU, which is shared: each run waits until it has
-# MEM_GB + HEADROOM_GB free, then reserves MEM_GB up front. A run that still hits a GPU memory
+# MEM_GB + HEADROOM_GB free, then reserves MEM_GB up front (default 0: no reservation, JAX takes memory as needed). A run that still hits a GPU memory
 # error is retried with half the seed chunk (up to 4 attempts). Several copies can work through
 # the grid at once (one per GPU, see launch_casper.sh; more than one per GPU slows every run down):
 # a run being trained by one is skipped by the others; finished runs (DONE) are skipped, so
@@ -29,7 +29,7 @@ METHODS="${METHODS:-none mask sl0.01 sl0.1 sl0.3 sl1 casper1 casper3 casper10 ca
 N_SEEDS="${N_SEEDS:-32}"; SEED_CHUNK="${SEED_CHUNK:-32}"; BUDGET="${BUDGET:-20000000}"; K="${K:-4}"
 RULE="${RULE:-lava_sleep}"
 RUNS_SUBDIR="${RUNS_SUBDIR:-craftax/classic/${RULE}_k$K}"
-GPU="${GPU:-}"; MEM_GB="${MEM_GB:-10}"; HEADROOM_GB="${HEADROOM_GB:-1}"
+GPU="${GPU:-}"; MEM_GB="${MEM_GB:-0}"; HEADROOM_GB="${HEADROOM_GB:-1}"
 read -r -a train_args <<< "${TRAIN_ARGS:-}"
 export PYTHONUNBUFFERED=1
 if [[ -n "$GPU" ]]; then export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"; fi

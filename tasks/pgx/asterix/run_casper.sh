@@ -7,6 +7,11 @@
 #            mask                                 masking
 #            sl0.01 sl0.1 sl0.3 sl1               masking  + λ · semantic_loss
 #            casper1 casper3 casper10 casper30 casper100   casper_k + λ · casper_restoration
+#   not in the default grid (train.py, --casper-gate):
+#            caspergate<λ>    casper_k + λ · casper_restoration on rule-active steps only (gate: loss)
+#            casperskip<λ>    casper_k and restoration on rule-active steps only, plain top-k on the
+#                             others (gate: layer)
+#            e.g. METHODS="caspergate1 caspergate10 caspergate100 casperskip1 casperskip10 casperskip100"
 # Method names are parsed, so other weights work too (e.g. METHODS="sl3 casper300").
 # Every run is evaluated at inference with no layer, with masking and with CASPER-k (final
 # evaluation and training curves): Inference-Only (the `none` run) | Train-Only | Train + Inference.
@@ -15,7 +20,7 @@
 # $RUNS_ROOT/$RUNS_SUBDIR/<method>/ (results.npz, config.json, train.log). When the grid is done,
 # compute_metrics.py writes the report and the training-curve figure there.
 # GPU (optional) pins the runs to that GPU, which is shared: each run waits until it has
-# MEM_GB + HEADROOM_GB free, then reserves MEM_GB up front. A run that still hits a GPU memory
+# MEM_GB + HEADROOM_GB free, then reserves MEM_GB up front (default 0: no reservation, JAX takes memory as needed). A run that still hits a GPU memory
 # error is retried with half the seed chunk (up to 4 attempts). Several copies can work through
 # the grid at once (one per GPU, see launch_casper.sh; more than one per GPU slows every run down):
 # a run being trained by one is skipped by the others; finished runs (DONE) are skipped, so
@@ -28,7 +33,7 @@ source tools/runlib.sh
 METHODS="${METHODS:-none mask sl0.01 sl0.1 sl0.3 sl1 casper1 casper3 casper10 casper30 casper100}"
 N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-64}"; BUDGET="${BUDGET:-10000000}"; K="${K:-3}"
 RUNS_SUBDIR="${RUNS_SUBDIR:-pgx/asterix/k$K}"
-GPU="${GPU:-}"; MEM_GB="${MEM_GB:-10}"; HEADROOM_GB="${HEADROOM_GB:-1}"
+GPU="${GPU:-}"; MEM_GB="${MEM_GB:-0}"; HEADROOM_GB="${HEADROOM_GB:-1}"
 read -r -a train_args <<< "${TRAIN_ARGS:-}"
 export PYTHONUNBUFFERED=1
 if [[ -n "$GPU" ]]; then export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"; fi
@@ -39,9 +44,11 @@ method_flags() {  # method name -> train.py flags
     none) echo "--model none --reg none" ;;
     mask) echo "--model masking --reg none" ;;
     sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
+    caspergate*) [[ "${1#caspergate}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#caspergate} --casper-gate loss" ;;
+    casperskip*) [[ "${1#casperskip}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casperskip} --casper-gate layer" ;;
     casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
     *) false ;;
-  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>)" >&2; return 1; }
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, caspergate<λ>, casperskip<λ>)" >&2; return 1; }
 }
 
 train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk

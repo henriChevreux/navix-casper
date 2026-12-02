@@ -23,7 +23,7 @@
 # config.json, train.log); when the grid is done, compute_metrics.py writes the
 # report and the training-curve figures there.
 # GPU (optional) pins the runs to that GPU, which is shared: each run waits until it
-# has MEM_GB + HEADROOM_GB free, then reserves MEM_GB up front. A run that still hits
+# has MEM_GB + HEADROOM_GB free, then reserves MEM_GB up front (default 0: no reservation, JAX takes memory as needed). A run that still hits
 # a GPU memory error is retried with half the seed chunk (up to 4 attempts).
 # Several copies can work through the grid at once (one per GPU, see
 # launch_casper.sh): a run being trained by one is skipped by the others.
@@ -37,7 +37,7 @@ TASKS="${TASKS:-LavaGap LavaCrossingS9N1 LavaCrossingS9N2 DynamicObstacles Froze
 METHODS="${METHODS:-none mask sl0.01 sl0.1 sl0.3 casper0.3 casper1 casper3 casper10}"
 N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-8}"; BUDGET="${BUDGET:-10000000}"; K="${K:-2}"
 RUNS_SUBDIR="${RUNS_SUBDIR:-navix/main}"
-GPU="${GPU:-}"; MEM_GB="${MEM_GB:-1}"; HEADROOM_GB="${HEADROOM_GB:-1}"
+GPU="${GPU:-}"; MEM_GB="${MEM_GB:-0}"; HEADROOM_GB="${HEADROOM_GB:-1}"
 read -r -a train_args <<< "${TRAIN_ARGS:-}"
 declare -A ENV_ID=([LavaGap]=Navix-LavaGapS7-v0 [LavaCrossingS9N1]=Navix-LavaCrossingS9N1-v0
                    [LavaCrossingS9N2]=Navix-LavaCrossingS9N2-v0 [DynamicObstacles]=Navix-Dynamic-Obstacles-6x6-v0

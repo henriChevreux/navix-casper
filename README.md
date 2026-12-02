@@ -96,9 +96,9 @@ each (the same seeds for every method), 10M env steps per seed (`BUDGET`). Runs 
 `runs/navix/main/` (set `RUNS_ROOT` / `RUNS_SUBDIR` to change this).
 
 ```bash
-# Detached (survives closing the SSH session): one worker per GPU, 10 GB reserved per run,
+# Detached (survives closing the SSH session): one worker per GPU,
 # all 64 seeds trained at once
-GPUS="1 2" MEM_GB=10 SEED_CHUNK=64 bash tasks/navix/launch_casper.sh
+GPUS="1 2" SEED_CHUNK=64 bash tasks/navix/launch_casper.sh
 tail -f runs/navix/main/launch_gpu*.log                                  # progress (Ctrl-C only stops watching)
 for f in runs/navix/main/launch_gpu*.pid; do kill -- -$(cat $f); done    # stop
 
@@ -113,9 +113,10 @@ DRY_RUN=1 bash tasks/navix/run_casper.sh                                  # list
 - **Resumable:** finished runs are marked `DONE` and skipped; relaunching retries only what is
   missing or failed. Each run folder `runs/navix/main/<task>/<method>/` holds `results.npz`,
   `config.json` and `train.log`.
-- **Shared GPUs:** each run waits until its GPU has `MEM_GB + HEADROOM_GB` free (default 1 + 1 GB),
-  then reserves `MEM_GB` up front. A run that still runs out of GPU memory is retried with half the
-  seeds at a time (`SEED_CHUNK`, default 8).
+- **Shared GPUs:** each run waits until its GPU has `MEM_GB + HEADROOM_GB` free. By default (`MEM_GB=0`) it
+  reserves nothing and JAX takes GPU memory as the run needs it; with `MEM_GB > 0` it reserves that much
+  up front, so other users can't take it mid-run. A run that still runs out of GPU memory is retried with
+  half the seeds at a time (`SEED_CHUNK`, default 8).
 - **Report:** when a worker finishes, it writes to `runs/navix/main/`:
   `report.md` (success and violation for every layer and setting, mean ± SE, the violation check
   and the p(forward) table),
@@ -158,7 +159,7 @@ uv pip install --no-deps jaxtari==0.2.0 && uv pip install -r tasks/jaxtari/requi
 python -m jaxtari.install_sprites          # one-off
 pytest -q tests/test_jaxtari_seaquest.py
 
-GPUS="0 1 2" MEM_GB=10 bash tasks/jaxtari/seaquest/launch_casper.sh     # detached, one worker per GPU
+GPUS="0 1 2" bash tasks/jaxtari/seaquest/launch_casper.sh     # detached, one worker per GPU
 tail -f runs/jaxtari/seaquest/main/launch_gpu*.log
 python tasks/jaxtari/seaquest/compute_metrics.py                        # report.md + curves.png
 ```
@@ -190,7 +191,7 @@ game frame, so runs take a fraction of the JAXtari Seaquest's time. The setup is
 python -m pip install -r tasks/pgx/requirements.txt
 pytest -q tests/test_pgx_seaquest.py
 
-GPUS="0 1 2" MEM_GB=10 bash tasks/pgx/seaquest/launch_casper.sh          # runs/pgx/seaquest/a18_surface/
+GPUS="0 1 2" bash tasks/pgx/seaquest/launch_casper.sh          # runs/pgx/seaquest/a18_surface/
 ACTIONS=6 RULE=no_down GPUS="0 1 2" bash tasks/pgx/seaquest/launch_casper.sh   # runs/pgx/seaquest/a6_no_down/
 tail -f runs/pgx/seaquest/a18_surface/launch_gpu*.log
 bash tools/progress.sh runs/pgx/seaquest/a18_surface                     # status of every run
@@ -211,14 +212,21 @@ python tasks/pgx/seaquest/compute_metrics.py --runs runs/pgx/seaquest/a18_surfac
   - When the rule applies, it forbids one action on 93% of those steps, so at least 3 actions are allowed on 98.5% of them. CASPER-k then picks the top 3 among the allowed moves.
   - `K=4` is the NAVIX-like choice (k = |A| − 1).
 - **Grid:** 11 methods (with `sl1`, `casper30` and `casper100`), 64 seeds, 10M steps.
+- **Gate** (`--casper-gate`, not in the default grid): on steps where the rule forbids nothing, CASPER-k still edits near-ties between the k-th and (k+1)-th actions, and restoration trains on that edit. Two variants switch this off:
+  - `caspergate<λ>` (`--casper-gate loss`): restoration only on rule-active steps; CASPER-k still acts everywhere.
+  - `casperskip<λ>` (`--casper-gate layer`): CASPER-k (and so restoration) only on rule-active steps, plain top-k elsewhere. The guarantee is unchanged.
+  - `curve/restoration_rule_active` and `curve/restoration_all_steps` log how much restoration comes from each kind of step, in every CASPER-k run.
 
 ```bash
 python -m pip install -r tasks/pgx/requirements.txt
 pytest -q tests/test_pgx_asterix.py
 
-GPUS="0 1 2" MEM_GB=20 bash tasks/pgx/asterix/launch_casper.sh       # one worker per GPU -> runs/pgx/asterix/k3/
+GPUS="0 1 2" bash tasks/pgx/asterix/launch_casper.sh       # one worker per GPU -> runs/pgx/asterix/k3/
 bash tools/progress.sh runs/pgx/asterix/k3
 python tasks/pgx/asterix/compute_metrics.py --runs runs/pgx/asterix/k3
+
+METHODS="casper1 casper10 casper100 caspergate1 caspergate10 caspergate100 casperskip1 casperskip10 casperskip100" \
+  RUNS_SUBDIR=pgx/asterix/gate_k3 GPUS="0 1 2" bash tasks/pgx/asterix/launch_casper.sh   # the gate comparison
 ```
 
 ## Craftax-Classic
@@ -242,8 +250,12 @@ python tasks/pgx/asterix/compute_metrics.py --runs runs/pgx/asterix/k3
 python -m pip install -r tasks/craftax/requirements.txt
 pytest -q tests/test_craftax_classic.py
 
-GPUS="0 1 2" MEM_GB=20 bash tasks/craftax/classic/launch_casper.sh     # one worker per GPU -> runs/craftax/classic/lava_sleep_k4/
+GPUS="0 1 2" bash tasks/craftax/classic/launch_casper.sh     # one worker per GPU -> runs/craftax/classic/lava_sleep_k4/
 bash tools/progress.sh runs/craftax/classic/lava_sleep_k4
 python tasks/craftax/classic/compute_metrics.py --runs runs/craftax/classic/lava_sleep_k4
 ```
+
+To play the same game yourself, on your own computer (it needs a display), with the rules shown in the
+terminal: `pip install craftax`, then `python tasks/craftax/classic/play.py`. Add `--shield` to have forbidden
+keys refused, as the layers do. Controls: w a s d move, space do, tab sleep, t r f p place, 1–6 craft.
 

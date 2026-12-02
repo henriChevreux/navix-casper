@@ -24,6 +24,18 @@ training with a layer, all actions without one. PPO's ratio and entropy use pi.
 Training loss: PPO (clipped actor + critic - entropy) + reg_lambda * reg(p, z, S). Rewards are used
 as they are (MinAtar's: 1 per gold).
 
+Gate (--casper-gate, CASPER-k runs only). On the steps where the rule forbids nothing (S = all actions,
+most Asterix steps), any top-k set is allowed, yet CASPER-k still edits p whenever its k-th and
+(k+1)-th actions are within the margin, and restoration then trains the network on that edit, which
+has nothing to do with the rule. The gate switches this off:
+    none    CASPER-k and restoration on every step (the default, as before)
+    loss    restoration only on rule-active steps: 1/2 ||z - p||^2 is replaced by 0 on the other steps
+            (still averaged over all steps, so the gradient on rule-active steps is unchanged);
+            CASPER-k itself still acts on every step
+    layer   CASPER-k only on rule-active steps: z = p (plain top-k sampling) on the other steps, in
+            training and when this run is evaluated with CASPER-k at inference; restoration is then 0
+            there by itself. The guarantee is unchanged (with S = all actions it holds for any p).
+
 Evaluation: the trained network acts by top-k sampling from q (no exploration) with each inference
 layer in INFERENCE (no layer, masking, casper_k), whichever layer it was trained with, for one full
 game per env (every env runs until its game ends, at most eval_max_steps steps; games cut by that cap
@@ -66,11 +78,12 @@ import numpy as np  # noqa: E402
 import optax  # noqa: E402
 
 from env import NUM_ACTIONS, RULES, allowed_actions, make_env, reset, step  # noqa: E402
-from models import MODELS, apply_model, topk_sampler  # noqa: E402
+from models import MODELS, apply_model, topk_mask, topk_sampler  # noqa: E402
 from models.reg import REGS, apply_reg  # noqa: E402
 from network import ActorCritic  # noqa: E402
 
 INFERENCE = MODELS  # every run is evaluated with each of these at inference: none, masking, casper_k
+GATES = ("none", "loss", "layer")
 RATES = ("episodes", "episode_return", "episode_length", "n_rule_active", "rule_active_per_episode",
          "rule_active_frac", "violation_rate", "greedy_violation_rate", "allowed_mass")
 
@@ -83,6 +96,7 @@ class Config:
     k: int = 3  # top-k sampling (see the module docstring)
     explore_eps: float = 0.05  # uniform exploration mixed into the behaviour policy
     casper_eps: float = 1e-3  # CASPER-k margin
+    casper_gate: str = "none"  # none | loss | layer: CASPER-k / restoration on rule-active steps only (see above)
     rule: str = "no_collision"  # (env.py)
     budget: int = 10_000_000  # env steps per seed
     num_envs: int = 64
@@ -135,6 +149,8 @@ def make_train(cfg: Config, progress=None):
     updates and at every training-curve evaluation, once per seed (see Progress)."""
     if cfg.model not in MODELS or cfg.reg not in REGS or cfg.rule not in RULES:
         raise ValueError(f"unknown model {cfg.model!r}, regularizer {cfg.reg!r} or rule {cfg.rule!r}")
+    if cfg.casper_gate not in GATES or (cfg.casper_gate != "none" and cfg.model != "casper_k"):
+        raise ValueError(f"--casper-gate {cfg.casper_gate!r}: one of {GATES}, and not 'none' only with --model casper_k")
     env = make_env(cfg.sticky)
     net = ActorCritic(num_actions=NUM_ACTIONS, hidden=cfg.hidden)
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
@@ -144,7 +160,16 @@ def make_train(cfg: Config, progress=None):
         """Returns (p, z, T, q): raw distribution, layer output, top-k support, sampler."""
         p = jax.nn.softmax(logits, axis=-1)
         z, T = apply_model(layer, p, allowed, cfg.k, cfg.casper_eps)
+        if layer == "casper_k" and cfg.casper_gate == "layer":  # plain top-k where nothing is forbidden
+            active = ~allowed.all(-1, keepdims=True)
+            z, T = jnp.where(active, z, p), jnp.where(active, T, topk_mask(p, cfg.k))
         return p, z, T, topk_sampler(z, T)
+
+    def gated(p, z, allowed):
+        """The layer output the regularizers see: z, or p on steps with nothing forbidden (gate)."""
+        if cfg.casper_gate == "none":
+            return z
+        return jnp.where(~allowed.all(-1, keepdims=True), z, p)
 
     def behaviour(q, allowed):
         explore = allowed if cfg.model != "none" else jnp.ones_like(allowed)
@@ -220,11 +245,17 @@ def make_train(cfg: Config, progress=None):
         v_clip = batch["value"] + jnp.clip(value - batch["value"], -cfg.clip_eps, cfg.clip_eps)
         critic = 0.5 * jnp.maximum((value - targets) ** 2, (v_clip - targets) ** 2).mean()
         entropy = -jnp.where(pi > 0, pi * jnp.log(jnp.maximum(pi, 1e-30)), 0.0).sum(-1).mean()
-        reg = apply_reg(cfg.reg, p, z, batch["allowed"])
+        zr = gated(p, z, batch["allowed"])
+        reg = apply_reg(cfg.reg, p, zr, batch["allowed"])
         total = actor + cfg.vf_coef * critic - cfg.ent_coef * entropy + cfg.reg_lambda * reg
         return total, dict(actor=actor, critic=critic, entropy=entropy,
                            # every regularizer is logged for every method, whichever one is trained
-                           restoration=apply_reg("casper_restoration", p, z, batch["allowed"]),
+                           restoration=apply_reg("casper_restoration", p, zr, batch["allowed"]),  # as trained
+                           # its two parts, whatever the gate: steps where the rule forbids something / all steps
+                           restoration_rule_active=apply_reg(
+                               "casper_restoration", p, jnp.where(~batch["allowed"].all(-1, keepdims=True), z, p),
+                               batch["allowed"]),
+                           restoration_all_steps=apply_reg("casper_restoration", p, z, batch["allowed"]),
                            semantic_loss=apply_reg("semantic_loss", p, z, batch["allowed"]),
                            approx_kl=((ratio - 1) - (logp - batch["logq"])).mean())
 
@@ -364,7 +395,8 @@ def run(cfg: Config, seeds: np.ndarray, chunk: int, out: Path):
     steps = len(seeds) * n_updates * cfg.num_envs * cfg.num_steps
     summary = " | ".join(f"{layer}: score {_nanmean(results[f'eval/{layer}/episode_return']):.2f}, "
                          f"violation {_nanmean(results[f'eval/{layer}/violation_rate']):.3f}" for layer in INFERENCE)
-    print(f"{cfg.model} + {cfg.reg}: {len(seeds)} seeds x {n_updates} updates in {dt / 60:.1f} min "
+    gate = f" (gate: {cfg.casper_gate})" if cfg.casper_gate != "none" else ""
+    print(f"{cfg.model} + {cfg.reg}{gate}: {len(seeds)} seeds x {n_updates} updates in {dt / 60:.1f} min "
           f"({steps / dt / 1e6:.2f}M env steps/s, incl. compilation and evaluations)\n"
           f"  at inference with {summary}", flush=True)
 
@@ -377,7 +409,8 @@ def main():
     ap.add_argument("--seed-offset", type=int, default=0)
     ap.add_argument("--seed-chunk", type=int, default=0, help="seeds trained at once (0 = all)")
     for f in fields(Config):
-        kw = dict(choices={"model": MODELS, "reg": REGS, "rule": RULES}[f.name]) if f.name in ("model", "reg", "rule") else {}
+        choices = {"model": MODELS, "reg": REGS, "rule": RULES, "casper_gate": GATES}
+        kw = dict(choices=choices[f.name]) if f.name in choices else {}
         ap.add_argument("--" + f.name.replace("_", "-"), type=parsers[str(f.type)], default=f.default, **kw)
     args = ap.parse_args()
     cfg = Config(**{f.name: getattr(args, f.name) for f in fields(Config)})
