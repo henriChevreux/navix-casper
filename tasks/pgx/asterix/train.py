@@ -36,6 +36,14 @@ has nothing to do with the rule. The gate switches this off:
             training and when this run is evaluated with CASPER-k at inference; restoration is then 0
             there by itself. The guarantee is unchanged (with S = all actions it holds for any p).
 
+Tilt (--casper-gamma, CASPER-k runs only): gamma-tilted margins z_t >= z_j + e + gamma (p_t - m_T)
+(models/casper_k.py). With gamma = 0 (default) every member of T that CASPER-k edits is set to the
+same level, so the policy inside T is flat and its gradient carries no ranking, and restoration
+teaches the network that flattening (bandit evidence in the project notes). gamma = 1 keeps the
+differences among T exactly. Used in training and when this run is evaluated with CASPER-k at
+inference (runs trained with another layer are evaluated with gamma = 0). The guarantee holds for any
+gamma in [0, 1].
+
 Evaluation: the trained network acts by top-k sampling from q (no exploration) with each inference
 layer in INFERENCE (no layer, masking, casper_k), whichever layer it was trained with, for one full
 game per env (every env runs until its game ends, at most eval_max_steps steps; games cut by that cap
@@ -97,6 +105,7 @@ class Config:
     explore_eps: float = 0.05  # uniform exploration mixed into the behaviour policy
     casper_eps: float = 1e-3  # CASPER-k margin
     casper_gate: str = "none"  # none | loss | layer: CASPER-k / restoration on rule-active steps only (see above)
+    casper_gamma: float = 0.0  # CASPER-k margin tilt (see above); 0 = CASPER-k, 1 = keep the ranking inside T
     rule: str = "no_collision"  # (env.py)
     budget: int = 10_000_000  # env steps per seed
     num_envs: int = 64
@@ -151,6 +160,8 @@ def make_train(cfg: Config, progress=None):
         raise ValueError(f"unknown model {cfg.model!r}, regularizer {cfg.reg!r} or rule {cfg.rule!r}")
     if cfg.casper_gate not in GATES or (cfg.casper_gate != "none" and cfg.model != "casper_k"):
         raise ValueError(f"--casper-gate {cfg.casper_gate!r}: one of {GATES}, and not 'none' only with --model casper_k")
+    if not 0.0 <= cfg.casper_gamma <= 1.0 or (cfg.casper_gamma and cfg.model != "casper_k"):
+        raise ValueError(f"--casper-gamma {cfg.casper_gamma}: in [0, 1], and non-zero only with --model casper_k")
     env = make_env(cfg.sticky)
     net = ActorCritic(num_actions=NUM_ACTIONS, hidden=cfg.hidden)
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
@@ -159,7 +170,7 @@ def make_train(cfg: Config, progress=None):
     def policy(logits, allowed, layer):
         """Returns (p, z, T, q): raw distribution, layer output, top-k support, sampler."""
         p = jax.nn.softmax(logits, axis=-1)
-        z, T = apply_model(layer, p, allowed, cfg.k, cfg.casper_eps)
+        z, T = apply_model(layer, p, allowed, cfg.k, cfg.casper_eps, cfg.casper_gamma if layer == cfg.model else 0.0)
         if layer == "casper_k" and cfg.casper_gate == "layer":  # plain top-k where nothing is forbidden
             active = ~allowed.all(-1, keepdims=True)
             z, T = jnp.where(active, z, p), jnp.where(active, T, topk_mask(p, cfg.k))
@@ -395,7 +406,8 @@ def run(cfg: Config, seeds: np.ndarray, chunk: int, out: Path):
     steps = len(seeds) * n_updates * cfg.num_envs * cfg.num_steps
     summary = " | ".join(f"{layer}: score {_nanmean(results[f'eval/{layer}/episode_return']):.2f}, "
                          f"violation {_nanmean(results[f'eval/{layer}/violation_rate']):.3f}" for layer in INFERENCE)
-    gate = f" (gate: {cfg.casper_gate})" if cfg.casper_gate != "none" else ""
+    gate = (f" (gate: {cfg.casper_gate})" if cfg.casper_gate != "none" else "") + \
+        (f" (gamma {cfg.casper_gamma:g})" if cfg.casper_gamma else "")
     print(f"{cfg.model} + {cfg.reg}{gate}: {len(seeds)} seeds x {n_updates} updates in {dt / 60:.1f} min "
           f"({steps / dt / 1e6:.2f}M env steps/s, incl. compilation and evaluations)\n"
           f"  at inference with {summary}", flush=True)

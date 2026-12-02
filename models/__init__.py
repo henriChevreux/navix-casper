@@ -25,12 +25,13 @@ MODELS = ("none", "masking", "casper_k")
 LAYERS = ("masking", "casper_k")  # the constraining layers
 
 
-def apply_model(name: str, p: jax.Array, allowed: jax.Array, k: int, casper_eps: float = 1e-3):
-    """Returns (z, T) for the model `name`."""
+def apply_model(name: str, p: jax.Array, allowed: jax.Array, k: int, casper_eps: float = 1e-3,
+                casper_gamma: float = 0.0):
+    """Returns (z, T) for the model `name` (casper_gamma: CASPER-k's margin tilt, see casper_k.py)."""
     if name == "none":
         return p, topk_mask(p, k)
     if name == "masking":
         return masking(p, allowed, k)
     if name == "casper_k":
-        return casper_k(p, allowed, k, casper_eps)
+        return casper_k(p, allowed, k, casper_eps, casper_gamma)
     raise ValueError(f"unknown model {name!r}; choose from {MODELS}")

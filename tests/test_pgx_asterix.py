@@ -127,3 +127,42 @@ def test_tiny_run_gate(tmp_path, gate):
 def test_gate_needs_casper():
     with pytest.raises(ValueError):
         ax_train.make_train(ax_train.Config(model="masking", reg="none", casper_gate="loss"))
+
+
+@pytest.mark.parametrize("gate", ["none", "layer"])
+def test_tiny_run_gamma(tmp_path, gate):
+    """gamma = 1 keeps the guarantee (alone and with the gate)."""
+    cfg = ax_train.Config(model="casper_k", reg="casper_restoration", casper_gamma=1.0, casper_gate=gate, budget=1024,
+                          num_envs=8, num_steps=32, curve_every=2, curve_envs=4, eval_envs=4, eval_max_steps=500)
+    ax_train.run(cfg, np.arange(2), 2, tmp_path)
+    d = np.load(tmp_path / "results.npz")
+    assert np.nan_to_num(d["eval/casper_k/violation_rate"]).max() == 0
+    assert np.nan_to_num(d["curve/violation_rate"]).max() == 0
+    assert np.isfinite(d["curve/actor"]).all()
+
+
+def test_gamma_keeps_ranking_and_guarantee():
+    """gamma = 1: top-k(z) = the k best allowed actions, ranking inside T kept; gamma = 0 flattens it."""
+    from models import apply_model
+    key = jax.random.PRNGKey(0)
+    for i in range(200):
+        k1, k2, key = jax.random.split(key, 3)
+        p = jax.nn.softmax(2 * jax.random.normal(k1, (5,)))
+        allowed = jax.random.bernoulli(k2, 0.7, (5,)).at[0].set(True)
+        if allowed.sum() < 3:
+            continue
+        z, T = apply_model("casper_k", p, allowed, 3, 1e-3, 1.0)
+        assert bool((T <= allowed).all()) and int(T.sum()) == 3
+        e = min(1e-3, float(jnp.where(T, p, 2).min()))  # CASPER-k's margin e = min(eps, m_T)
+        assert float(jnp.where(T, z, 2).min()) >= float(jnp.where(T, -1, z).max()) + e - 1e-6
+        np.testing.assert_allclose(float(z.sum()), 1.0, atol=1e-5)
+        zt, pt = np.asarray(z)[np.asarray(T)], np.asarray(p)[np.asarray(T)]
+        np.testing.assert_allclose(zt - zt.min(), pt - pt.min(), atol=1e-6)  # differences inside T kept
+    p = jnp.array([0.20, 0.15, 0.12, 0.40, 0.13])  # the raw favourite (0.40) forbidden, k = 3: T = {0, 1, 4}
+    allowed = jnp.array([True, True, True, False, True])
+    z1, T1 = apply_model("casper_k", p, allowed, 3, 1e-3, 1.0)
+    z0, T0 = apply_model("casper_k", p, allowed, 3, 1e-3, 0.0)
+    t = [0, 1, 4]
+    assert np.asarray(T1)[t].all() and np.asarray(T0)[t].all()
+    np.testing.assert_allclose(np.diff(np.asarray(z1)[t]), np.diff(np.asarray(p)[t]), atol=1e-6)  # gamma = 1: ranking kept
+    np.testing.assert_allclose(np.diff(np.asarray(z0)[t]), 0, atol=1e-6)  # gamma = 0: flat

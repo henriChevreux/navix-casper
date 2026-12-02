@@ -216,6 +216,8 @@ python tasks/pgx/seaquest/compute_metrics.py --runs runs/pgx/seaquest/a18_surfac
   - `caspergate<λ>` (`--casper-gate loss`): restoration only on rule-active steps; CASPER-k still acts everywhere.
   - `casperskip<λ>` (`--casper-gate layer`): CASPER-k (and so restoration) only on rule-active steps, plain top-k elsewhere. The guarantee is unchanged.
   - `curve/restoration_rule_active` and `curve/restoration_all_steps` log how much restoration comes from each kind of step, in every CASPER-k run.
+- **Tilt** (`--casper-gamma`, not in the default grid): γ-tilted margins, z_t ≥ z_j + e + γ(p_t − m_T). With γ = 0 (CASPER-k) the edited members of the top-k set are flattened to one level; γ = 1 keeps their differences, so the policy inside T keeps the network's ranking. The guarantee holds for any γ in [0, 1].
+  - `caspertilt<λ>` (γ = 1) and `caspertiltskip<λ>` (γ = 1 with `--casper-gate layer`).
 
 ```bash
 python -m pip install -r tasks/pgx/requirements.txt

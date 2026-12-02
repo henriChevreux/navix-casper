@@ -11,6 +11,8 @@
 #            caspergate<λ>    casper_k + λ · casper_restoration on rule-active steps only (gate: loss)
 #            casperskip<λ>    casper_k and restoration on rule-active steps only, plain top-k on the
 #                             others (gate: layer)
+#            caspertilt<λ>      casper_k with gamma-tilted margins, gamma = 1 (--casper-gamma 1)
+#            caspertiltskip<λ>  the same with the gate: layer
 #            e.g. METHODS="caspergate1 caspergate10 caspergate100 casperskip1 casperskip10 casperskip100"
 # Method names are parsed, so other weights work too (e.g. METHODS="sl3 casper300").
 # Every run is evaluated at inference with no layer, with masking and with CASPER-k (final
@@ -44,11 +46,13 @@ method_flags() {  # method name -> train.py flags
     none) echo "--model none --reg none" ;;
     mask) echo "--model masking --reg none" ;;
     sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
+    caspertiltskip*) [[ "${1#caspertiltskip}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#caspertiltskip} --casper-gamma 1 --casper-gate layer" ;;
+    caspertilt*) [[ "${1#caspertilt}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#caspertilt} --casper-gamma 1" ;;
     caspergate*) [[ "${1#caspergate}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#caspergate} --casper-gate loss" ;;
     casperskip*) [[ "${1#casperskip}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casperskip} --casper-gate layer" ;;
     casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
     *) false ;;
-  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, caspergate<λ>, casperskip<λ>)" >&2; return 1; }
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, caspergate<λ>, casperskip<λ>, caspertilt<λ>, caspertiltskip<λ>)" >&2; return 1; }
 }
 
 train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk

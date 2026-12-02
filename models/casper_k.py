@@ -13,8 +13,11 @@ closed-form surrogate of the Euclidean projection (a line-by-line port of the pr
              preserved. If L is empty, p is already k-compliant and z = p.
   |S| <  k   face projection: the mass outside S is spread uniformly over S, and T = S.
 
-gamma > 0 (only used in the tests) tilts the margins so that a gamma-fraction of the differences
-inside T is kept.
+gamma > 0 tilts the margins so that a gamma-fraction of the differences inside T is kept
+(z_t >= z_j + e + gamma (p_t - m_T)): the entries of T are compressed towards m_T, separated as above,
+and the offsets added back. gamma = 0 is CASPER-k as above; with gamma = 1 the differences among T are
+kept exactly, so the policy inside T keeps the network's ranking instead of flattening. Used by
+tasks/pgx/asterix (--casper-gamma).
 """
 from __future__ import annotations
 
