@@ -2,12 +2,15 @@
 
     casper_restoration   casper_restoration.py   1/2 ||z - p||^2
     semantic_loss        semantic_loss.py        -log sum_{j in S} p_j
+casper_l_restoration.py (CASPER-k-L's logit-space restoration) needs the logits, k and delta, so it is
+not in REGS and is called directly.
 """
 from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
 
+from .casper_l_restoration import casper_l_restoration
 from .casper_restoration import casper_restoration
 from .semantic_loss import semantic_loss
 

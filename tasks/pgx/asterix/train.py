@@ -10,8 +10,17 @@ PRNG key, vmapped over --seed-chunk seeds at a time. The score replaces the succ
 seed gives the same initial network and the same env resets for every method, so methods are paired
 seed by seed.
 
-A method is the layer used in training (--model: none, masking or casper_k, see models/) plus a
-regularizer (--reg, see models/reg/). Every Config field is a flag (e.g. --budget 1000000).
+A method is the layer used in training (--model: none, masking, casper_k or casper_k_l, see models/)
+plus a regularizer (--reg, see models/reg/). Every Config field is a flag (e.g. --budget 1000000).
+
+CASPER-k-L (--model casper_k_l --reg casper_l_restoration, models/casper_k_l.py): CASPER-k in logit
+space (gamma = 1). Margin --casper-delta on logits: every forbidden logit must be delta below the
+weakest of the top-k allowed ones (a probability ratio of e^-delta). Its execution is masking's (same
+actions, same probabilities), so a CASPER-k-L run is evaluated with masking for Train + Inference; the
+method only changes what the raw network learns, through the logit-space restoration
+1/2 ||P(l) - l||^2. Unlike the probability-space restoration, that loss is not small for a flat
+output, the shortcut that makes CASPER-k collapse at large lambda_r on Asterix. Every run logs
+curve/logit_restoration (the CASPER-k-L restoration of its raw policy, whichever method it trained).
 
 Rule (env.py): never move into a collision (an action that ends the step on an enemy).
 k (--k, default 3): with 5 actions the rule forbids 1 of them on 93% of the steps where it applies
@@ -35,6 +44,9 @@ has nothing to do with the rule. The gate switches this off:
     layer   CASPER-k only on rule-active steps: z = p (plain top-k sampling) on the other steps, in
             training and when this run is evaluated with CASPER-k at inference; restoration is then 0
             there by itself. The guarantee is unchanged (with S = all actions it holds for any p).
+
+The gate and the tilt below were tested once (Asterix, 2026-12-02: no meaningful gain) and are kept
+for reference only, not used in further experiments.
 
 Tilt (--casper-gamma, CASPER-k runs only): gamma-tilted margins z_t >= z_j + e + gamma (p_t - m_T)
 (models/casper_k.py). With gamma = 0 (default) every member of T that CASPER-k edits is set to the
@@ -86,11 +98,13 @@ import numpy as np  # noqa: E402
 import optax  # noqa: E402
 
 from env import NUM_ACTIONS, RULES, allowed_actions, make_env, reset, step  # noqa: E402
-from models import MODELS, apply_model, topk_mask, topk_sampler  # noqa: E402
-from models.reg import REGS, apply_reg  # noqa: E402
+from models import MODELS, apply_model, casper_k_l, topk_mask, topk_sampler  # noqa: E402
+from models.reg import REGS, apply_reg, casper_l_restoration  # noqa: E402
 from network import ActorCritic  # noqa: E402
 
 INFERENCE = MODELS  # every run is evaluated with each of these at inference: none, masking, casper_k
+TRAIN_MODELS = MODELS + ("casper_k_l",)  # CASPER-k-L executes as masking, so it is not a separate inference layer
+TRAIN_REGS = REGS + ("casper_l_restoration",)
 GATES = ("none", "loss", "layer")
 RATES = ("episodes", "episode_return", "episode_length", "n_rule_active", "rule_active_per_episode",
          "rule_active_frac", "violation_rate", "greedy_violation_rate", "allowed_mass")
@@ -104,6 +118,7 @@ class Config:
     k: int = 3  # top-k sampling (see the module docstring)
     explore_eps: float = 0.05  # uniform exploration mixed into the behaviour policy
     casper_eps: float = 1e-3  # CASPER-k margin
+    casper_delta: float = 2.0  # CASPER-k-L margin, on logits
     casper_gate: str = "none"  # none | loss | layer: CASPER-k / restoration on rule-active steps only (see above)
     casper_gamma: float = 0.0  # CASPER-k margin tilt (see above); 0 = CASPER-k, 1 = keep the ranking inside T
     rule: str = "no_collision"  # (env.py)
@@ -156,7 +171,7 @@ def make_train(cfg: Config, progress=None):
     """Returns (train, num_updates); train(key) -> {"curve": ..., "curve_eval": ..., "eval": ...}.
     progress: called from inside the jitted training (jax.debug.callback) every cfg.progress_every
     updates and at every training-curve evaluation, once per seed (see Progress)."""
-    if cfg.model not in MODELS or cfg.reg not in REGS or cfg.rule not in RULES:
+    if cfg.model not in TRAIN_MODELS or cfg.reg not in TRAIN_REGS or cfg.rule not in RULES:
         raise ValueError(f"unknown model {cfg.model!r}, regularizer {cfg.reg!r} or rule {cfg.rule!r}")
     if cfg.casper_gate not in GATES or (cfg.casper_gate != "none" and cfg.model != "casper_k"):
         raise ValueError(f"--casper-gate {cfg.casper_gate!r}: one of {GATES}, and not 'none' only with --model casper_k")
@@ -170,6 +185,9 @@ def make_train(cfg: Config, progress=None):
     def policy(logits, allowed, layer):
         """Returns (p, z, T, q): raw distribution, layer output, top-k support, sampler."""
         p = jax.nn.softmax(logits, axis=-1)
+        if layer == "casper_k_l":
+            z, T = casper_k_l(logits, allowed, cfg.k, cfg.casper_delta)
+            return p, z, T, topk_sampler(z, T)
         z, T = apply_model(layer, p, allowed, cfg.k, cfg.casper_eps, cfg.casper_gamma if layer == cfg.model else 0.0)
         if layer == "casper_k" and cfg.casper_gate == "layer":  # plain top-k where nothing is forbidden
             active = ~allowed.all(-1, keepdims=True)
@@ -257,7 +275,8 @@ def make_train(cfg: Config, progress=None):
         critic = 0.5 * jnp.maximum((value - targets) ** 2, (v_clip - targets) ** 2).mean()
         entropy = -jnp.where(pi > 0, pi * jnp.log(jnp.maximum(pi, 1e-30)), 0.0).sum(-1).mean()
         zr = gated(p, z, batch["allowed"])
-        reg = apply_reg(cfg.reg, p, zr, batch["allowed"])
+        logit_restoration = casper_l_restoration(logits, batch["allowed"], cfg.k, cfg.casper_delta)
+        reg = logit_restoration if cfg.reg == "casper_l_restoration" else apply_reg(cfg.reg, p, zr, batch["allowed"])
         total = actor + cfg.vf_coef * critic - cfg.ent_coef * entropy + cfg.reg_lambda * reg
         return total, dict(actor=actor, critic=critic, entropy=entropy,
                            # every regularizer is logged for every method, whichever one is trained
@@ -268,6 +287,7 @@ def make_train(cfg: Config, progress=None):
                                batch["allowed"]),
                            restoration_all_steps=apply_reg("casper_restoration", p, z, batch["allowed"]),
                            semantic_loss=apply_reg("semantic_loss", p, z, batch["allowed"]),
+                           logit_restoration=logit_restoration,
                            approx_kl=((ratio - 1) - (logp - batch["logq"])).mean())
 
     def train(rng):
@@ -421,7 +441,7 @@ def main():
     ap.add_argument("--seed-offset", type=int, default=0)
     ap.add_argument("--seed-chunk", type=int, default=0, help="seeds trained at once (0 = all)")
     for f in fields(Config):
-        choices = {"model": MODELS, "reg": REGS, "rule": RULES, "casper_gate": GATES}
+        choices = {"model": TRAIN_MODELS, "reg": TRAIN_REGS, "rule": RULES, "casper_gate": GATES}
         kw = dict(choices=choices[f.name]) if f.name in choices else {}
         ap.add_argument("--" + f.name.replace("_", "-"), type=parsers[str(f.type)], default=f.default, **kw)
     args = ap.parse_args()

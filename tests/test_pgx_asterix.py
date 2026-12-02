@@ -166,3 +166,72 @@ def test_gamma_keeps_ranking_and_guarantee():
     assert np.asarray(T1)[t].all() and np.asarray(T0)[t].all()
     np.testing.assert_allclose(np.diff(np.asarray(z1)[t]), np.diff(np.asarray(p)[t]), atol=1e-6)  # gamma = 1: ranking kept
     np.testing.assert_allclose(np.diff(np.asarray(z0)[t]), 0, atol=1e-6)  # gamma = 0: flat
+
+
+def _brute_projection(l, allowed, k, delta):
+    """gamma = 1 projection by brute force over the common lift Delta >= 0 (a 1-D convex problem)."""
+    order = np.argsort(-np.where(allowed, l, -np.inf), kind="stable")
+    m = min(k, int(allowed.sum()))
+    T = np.zeros_like(allowed); T[order[:m]] = True
+    m_t, forb = l[T].min(), ~allowed
+    cost = lambda d: m * d ** 2 + (np.maximum(l[forb] - (m_t + d - delta), 0) ** 2).sum()  # noqa: E731
+    grid = np.linspace(0, 10, 200001)
+    d = grid[np.argmin([cost(g) for g in grid[::100]]) * 100]
+    lo, hi = max(d - 0.01, 0), d + 0.01
+    for _ in range(100):  # ternary search near the grid minimum
+        a, b = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+        lo, hi = (a, hi) if cost(a) > cost(b) else (lo, b)
+    d = (lo + hi) / 2
+    return np.where(T, l + d, np.where(forb, np.minimum(l, m_t + d - delta), l)), T
+
+
+def test_casper_k_l_projection():
+    """Closed form = brute force; guarantee; idempotent; execution = masking; identity when nothing is forbidden."""
+    from models import casper_k_l, masking, project_logits
+    rng = np.random.default_rng(0)
+    for _ in range(150):
+        A, k, delta = 5, int(rng.integers(1, 5)), float(rng.choice([0.5, 2.0, 4.0]))
+        l = rng.normal(0, 2, A).astype(np.float32)
+        allowed = rng.random(A) < 0.6
+        allowed[rng.integers(A)] = True
+        lp, T = map(np.asarray, project_logits(jnp.asarray(l), jnp.asarray(allowed), k, delta))
+        ref, T_ref = _brute_projection(l.astype(float), allowed, k, delta)
+        np.testing.assert_array_equal(T, T_ref)
+        np.testing.assert_allclose(lp, ref, atol=2e-4)
+        if (~allowed).any():
+            assert lp[T].min() >= lp[~allowed].max() + delta - 1e-4
+        lp2, _ = project_logits(jnp.asarray(lp), jnp.asarray(allowed), k, delta)
+        np.testing.assert_allclose(np.asarray(lp2), lp, atol=1e-4)
+        z, T = casper_k_l(jnp.asarray(l), jnp.asarray(allowed), k, delta)
+        zm, Tm = masking(jax.nn.softmax(jnp.asarray(l)), jnp.asarray(allowed), k)
+        np.testing.assert_array_equal(np.asarray(T), np.asarray(Tm))
+        np.testing.assert_allclose(np.asarray(ax_train.topk_sampler(z, T)), np.asarray(ax_train.topk_sampler(zm, Tm)),
+                                   atol=1e-5)
+    l = jnp.asarray(rng.normal(0, 2, 5).astype(np.float32))
+    np.testing.assert_allclose(np.asarray(project_logits(l, jnp.ones(5, bool), 3, 2.0)[0]), np.asarray(l))
+
+
+def test_casper_l_restoration_not_satisfied_by_flat_output():
+    """Probability-space restoration -> ~0 as the output flattens; the logit-space one stays ~delta^2."""
+    from models import casper_k
+    from models.reg import casper_l_restoration, casper_restoration
+    allowed = jnp.array([True, True, True, False, True])
+    base = jnp.array([1.0, 0.5, 0.2, 1.5, 0.1])  # the forbidden action ranked first
+    prob, logit = [], []
+    for s in (1.0, 0.1, 0.01):
+        p = jax.nn.softmax(s * base)
+        prob.append(float(casper_restoration(p, casper_k(p, allowed, 3, 1e-3)[0], allowed)))
+        logit.append(float(casper_l_restoration(s * base, allowed, 3, 2.0)))
+    assert prob[-1] < 1e-3 * prob[0]  # flattening (nearly) satisfies it
+    assert logit[-1] > 0.5 * 2.0 ** 2 * 3 / 4 * 0.9  # flat: still misses the margin by delta
+    g = jax.grad(lambda x: casper_l_restoration(x, allowed, 3, 2.0))(base)
+    assert g[3] > 0 and g[2] < 0  # descent lowers the forbidden logit and raises the anchor (3rd allowed)
+
+
+def test_tiny_run_casper_k_l(tmp_path):
+    cfg = ax_train.Config(model="casper_k_l", reg="casper_l_restoration", reg_lambda=0.3, budget=1024, num_envs=8,
+                          num_steps=32, curve_every=2, curve_envs=4, eval_envs=4, eval_max_steps=500)
+    ax_train.run(cfg, np.arange(2), 2, tmp_path)
+    d = np.load(tmp_path / "results.npz")
+    assert np.nan_to_num(d["curve/violation_rate"]).max() == 0
+    assert np.isfinite(d["curve/logit_restoration"]).all() and (d["curve/logit_restoration"] > 0).all()

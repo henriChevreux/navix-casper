@@ -10,16 +10,21 @@ never executes a forbidden action; `none` is the unconstrained policy (no layer)
     casper_k   casper_k.py    z = CASPER-k(p, S)
 
 The regularizers added to the training loss are in models/reg/.
+
+casper_k_l.py (CASPER-k-L, logit space) works on the logits, not on p, so it is not in MODELS: the
+tasks that train with it call it directly (tasks/pgx/asterix). Its execution is masking's.
 """
 from __future__ import annotations
 
 import jax
 
 from .casper_k import casper_k
+from .casper_k_l import casper_k_l, project_logits
 from .masking import masking
 from .topk import topk_mask, topk_sampler
 
-__all__ = ["LAYERS", "MODELS", "apply_model", "casper_k", "masking", "topk_mask", "topk_sampler"]
+__all__ = ["LAYERS", "MODELS", "apply_model", "casper_k", "casper_k_l", "masking", "project_logits", "topk_mask",
+           "topk_sampler"]
 
 MODELS = ("none", "masking", "casper_k")
 LAYERS = ("masking", "casper_k")  # the constraining layers

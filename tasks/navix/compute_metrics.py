@@ -38,17 +38,19 @@ TASKS = ["LavaGap", "LavaCrossingS9N1", "LavaCrossingS9N2", "DynamicObstacles", 
 LAYERS = {"masking": "Masking", "casper_k": "CASPER-k"}
 TRAIN_LAYER = {"none": "none", "mask": "masking", "sl": "masking", "casper": "casper_k",
                "caspergate": "casper_k", "casperskip": "casper_k",  # Asterix variants: gate, tilt
-               "caspertilt": "casper_k", "caspertiltskip": "casper_k"}
+               "caspertilt": "casper_k", "caspertiltskip": "casper_k",
+               "casperL": "masking"}  # CASPER-k-L (Asterix) executes as masking
 FAMILY_NAME = {"none": "no layer", "mask": "masking", "sl": "masking + semantic loss",
                "casper": "CASPER-k", "caspergate": "CASPER-k, restoration gated",
                "casperskip": "CASPER-k gated", "caspertilt": "CASPER-k γ=1",
-               "caspertiltskip": "CASPER-k γ=1 gated"}
+               "caspertiltskip": "CASPER-k γ=1 gated", "casperL": "CASPER-k-L (logit space)"}
 WEIGHT_NAME = {"sl": "λ", "casper": "λr", "caspergate": "λr", "casperskip": "λr", "caspertilt": "λr",
-               "caspertiltskip": "λr"}
+               "caspertiltskip": "λr", "casperL": "λr"}
 # Entity colours, the same in every figure: the first three categorical slots of the validated
 # palette for the regularized methods, neutral inks for the two baselines.
 COLOR = {"casper": "#257de0", "sl": "#00b894", "mask": "#3d3c39", "none": "#9b9a96",
-         "caspergate": "#e8710a", "casperskip": "#a142d8", "caspertilt": "#d6336c", "caspertiltskip": "#8a5a00"}
+         "caspergate": "#e8710a", "casperskip": "#a142d8", "caspertilt": "#d6336c", "caspertiltskip": "#8a5a00",
+         "casperL": "#c0392b"}
 SETTINGS = [  # (name, trained with the layer?, evaluated with it?)
     ("Inference-Only", False, True),
     ("Train-Only", True, False),

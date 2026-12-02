@@ -211,12 +211,15 @@ python tasks/pgx/seaquest/compute_metrics.py --runs runs/pgx/seaquest/a18_surfac
 - **k = 3 by default (`K`):**
   - When the rule applies, it forbids one action on 93% of those steps, so at least 3 actions are allowed on 98.5% of them. CASPER-k then picks the top 3 among the allowed moves.
   - `K=4` is the NAVIX-like choice (k = |A| − 1).
-- **Grid:** 11 methods (with `sl1`, `casper30` and `casper100`), 64 seeds, 10M steps.
-- **Gate** (`--casper-gate`, not in the default grid): on steps where the rule forbids nothing, CASPER-k still edits near-ties between the k-th and (k+1)-th actions, and restoration trains on that edit. Two variants switch this off:
+- **Grid:** 13 methods, 64 seeds, 10M steps. CASPER-k only at λr 1 and 3: at λr ≥ 10 it collapses to a flat policy on Asterix (`casper10` etc. still work as method names).
+- **CASPER-k-L** (`casperL<λ>`: `--model casper_k_l --reg casper_l_restoration`, `models/casper_k_l.py`): CASPER-k in logit space (γ = 1). Every forbidden logit must be `--casper-delta` (default 2) below the weakest of the top-k allowed ones.
+  - Execution is identical to masking, so its Train + Inference rows are in the report's Masking section; it only changes what the raw network learns.
+  - Its restoration ½‖P(ℓ) − ℓ‖² is not small for a flat output, unlike the probability-space one. Every run logs `curve/logit_restoration`.
+- **Gate** (`--casper-gate`; tested once, no meaningful gain, kept for reference and not used in further experiments): on steps where the rule forbids nothing, CASPER-k still edits near-ties between the k-th and (k+1)-th actions, and restoration trains on that edit. Two variants switch this off:
   - `caspergate<λ>` (`--casper-gate loss`): restoration only on rule-active steps; CASPER-k still acts everywhere.
   - `casperskip<λ>` (`--casper-gate layer`): CASPER-k (and so restoration) only on rule-active steps, plain top-k elsewhere. The guarantee is unchanged.
   - `curve/restoration_rule_active` and `curve/restoration_all_steps` log how much restoration comes from each kind of step, in every CASPER-k run.
-- **Tilt** (`--casper-gamma`, not in the default grid): γ-tilted margins, z_t ≥ z_j + e + γ(p_t − m_T). With γ = 0 (CASPER-k) the edited members of the top-k set are flattened to one level; γ = 1 keeps their differences, so the policy inside T keeps the network's ranking. The guarantee holds for any γ in [0, 1].
+- **Tilt** (`--casper-gamma`; same status as the gate): γ-tilted margins, z_t ≥ z_j + e + γ(p_t − m_T). With γ = 0 (CASPER-k) the edited members of the top-k set are flattened to one level; γ = 1 keeps their differences, so the policy inside T keeps the network's ranking. The guarantee holds for any γ in [0, 1].
   - `caspertilt<λ>` (γ = 1) and `caspertiltskip<λ>` (γ = 1 with `--casper-gate layer`).
 
 ```bash

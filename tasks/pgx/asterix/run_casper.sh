@@ -6,8 +6,12 @@
 #            none                                 no layer
 #            mask                                 masking
 #            sl0.01 sl0.1 sl0.3 sl1               masking  + λ · semantic_loss
-#            casper1 casper3 casper10 casper30 casper100   casper_k + λ · casper_restoration
-#   not in the default grid (train.py, --casper-gate):
+#            casper1 casper3                      casper_k + λ · casper_restoration
+#            casperL0.03 casperL0.1 casperL0.3 casperL1 casperL3   casper_k_l + λ · casper_l_restoration (logit
+#                                                 space; executes as masking, --casper-delta 2 by default)
+#   λr ≥ 10 for casper is no longer in the grid (it collapses to a flat policy on Asterix); casper10 etc.
+#   still work as method names.
+#   tested once, kept for reference, not used in further experiments (train.py, --casper-gate / --casper-gamma):
 #            caspergate<λ>    casper_k + λ · casper_restoration on rule-active steps only (gate: loss)
 #            casperskip<λ>    casper_k and restoration on rule-active steps only, plain top-k on the
 #                             others (gate: layer)
@@ -32,7 +36,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"; cd "$ROOT"
 source tools/runlib.sh
-METHODS="${METHODS:-none mask sl0.01 sl0.1 sl0.3 sl1 casper1 casper3 casper10 casper30 casper100}"
+METHODS="${METHODS:-none mask sl0.01 sl0.1 sl0.3 sl1 casper1 casper3 casperL0.03 casperL0.1 casperL0.3 casperL1 casperL3}"
 N_SEEDS="${N_SEEDS:-64}"; SEED_CHUNK="${SEED_CHUNK:-64}"; BUDGET="${BUDGET:-10000000}"; K="${K:-3}"
 RUNS_SUBDIR="${RUNS_SUBDIR:-pgx/asterix/k$K}"
 GPU="${GPU:-}"; MEM_GB="${MEM_GB:-0}"; HEADROOM_GB="${HEADROOM_GB:-1}"
@@ -46,13 +50,14 @@ method_flags() {  # method name -> train.py flags
     none) echo "--model none --reg none" ;;
     mask) echo "--model masking --reg none" ;;
     sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
+    casperL*) [[ "${1#casperL}" =~ $w ]] && echo "--model casper_k_l --reg casper_l_restoration --reg-lambda ${1#casperL}" ;;
     caspertiltskip*) [[ "${1#caspertiltskip}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#caspertiltskip} --casper-gamma 1 --casper-gate layer" ;;
     caspertilt*) [[ "${1#caspertilt}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#caspertilt} --casper-gamma 1" ;;
     caspergate*) [[ "${1#caspergate}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#caspergate} --casper-gate loss" ;;
     casperskip*) [[ "${1#casperskip}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casperskip} --casper-gate layer" ;;
     casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
     *) false ;;
-  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, caspergate<λ>, casperskip<λ>, caspertilt<λ>, caspertiltskip<λ>)" >&2; return 1; }
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, casperL<λ>, caspergate<λ>, casperskip<λ>, caspertilt<λ>, caspertiltskip<λ>)" >&2; return 1; }
 }
 
 train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk
