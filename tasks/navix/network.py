@@ -9,6 +9,7 @@ import jax.numpy as jnp
 class ActorCritic(nn.Module):
     num_actions: int = 3
     hidden: int = 128
+    rule_head: bool = False  # add a separate rule tower r(x), returned third (amortised CASPER-k, train.py)
 
     @nn.compact
     def __call__(self, obs):
@@ -24,7 +25,11 @@ class ActorCritic(nn.Module):
         c = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(x))
         c = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(c))
         value = _dense(1, 1.0)(c)[..., 0]
-        return logits, value
+        if not self.rule_head:
+            return logits, value
+        r = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(x))
+        r = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(r))
+        return logits, value, _dense(self.num_actions, 0.01)(r)
 
 
 def _dense(n, scale):
