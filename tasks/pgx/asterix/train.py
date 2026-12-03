@@ -22,6 +22,13 @@ method only changes what the raw network learns, through the logit-space restora
 output, the shortcut that makes CASPER-k collapse at large lambda_r on Asterix. Every run logs
 curve/logit_restoration (the CASPER-k-L restoration of its raw policy, whichever method it trained).
 
+Rule head (--rule-head, amortised CASPER-k): the agent acts with --model's layer (masking in the grid) on a
+task head trained by PPO with no regularizer. A separate rule head r(x) is trained by reg_lambda times the
+restoration of the combined logits logits.detach() + r (--rule-restoration prob: CASPER-k restoration of
+their softmax; logit: CASPER-k-L restoration, margin --casper-delta), plus rule_anchor_coef * 1/2 ||r_S||^2,
+which pulls r to 0 on allowed actions. With no layer (Train-Only) the agent uses logits + r, and the
+greedy_violation_rate and allowed_mass metrics are computed on that policy.
+
 Rule (env.py): never move into a collision (an action that ends the step on an enemy).
 k (--k, default 3): with 5 actions the rule forbids 1 of them on 93% of the steps where it applies
 (2 or more on the rest; random play), so |S| >= 3 on 98.5% of those steps and CASPER-k works in its
@@ -136,6 +143,9 @@ class Config:
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     hidden: int = 256
+    rule_head: bool = False  # amortised CASPER-k: the regularizer trains a separate rule head only (see loss_fn)
+    rule_anchor_coef: float = 0.1  # with --rule-head: weight of 1/2 ||r_S||^2, which pulls r to 0 on allowed actions
+    rule_restoration: str = "prob"  # with --rule-head: prob (CASPER-k restoration) | logit (CASPER-k-L, --casper-delta)
     sticky: float = 0.1  # sticky-action probability (MinAtar's default)
     max_episode_steps: int = 10_000  # steps per game
     eval_envs: int = 64  # games in the final evaluation, per inference layer
@@ -178,9 +188,21 @@ def make_train(cfg: Config, progress=None):
     if not 0.0 <= cfg.casper_gamma <= 1.0 or (cfg.casper_gamma and cfg.model != "casper_k"):
         raise ValueError(f"--casper-gamma {cfg.casper_gamma}: in [0, 1], and non-zero only with --model casper_k")
     env = make_env(cfg.sticky)
-    net = ActorCritic(num_actions=NUM_ACTIONS, hidden=cfg.hidden)
+    net = ActorCritic(num_actions=NUM_ACTIONS, hidden=cfg.hidden, rule_head=cfg.rule_head)
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
     v_allowed = jax.vmap(lambda s: allowed_actions(s, cfg.rule))
+
+    if cfg.rule_restoration not in ("prob", "logit"):
+        raise ValueError(f"--rule-restoration {cfg.rule_restoration!r}: prob or logit")
+
+    def forward(params, obs):
+        """(task logits, value, rule-head output r); r is None without --rule-head."""
+        out = net.apply(params, obs)
+        return out if cfg.rule_head else (*out, None)
+
+    def raw_logits(logits, r):
+        """The network's own policy, used with no layer: task logits (+ the rule head with --rule-head)."""
+        return logits if r is None else logits + r
 
     def policy(logits, allowed, layer):
         """Returns (p, z, T, q): raw distribution, layer output, top-k support, sampler."""
@@ -209,8 +231,9 @@ def make_train(cfg: Config, progress=None):
         obs, state, key = carry
         key, k_act, k_env = jax.random.split(key, 3)
         allowed = v_allowed(state)
-        logits, value = net.apply(params, obs)
-        p, z, T, q = policy(logits, allowed, layer)
+        logits, value, r = forward(params, obs)
+        p, z, T, q = policy(raw_logits(logits, r) if layer == "none" else logits, allowed, layer)
+        p_raw = p if (r is None or layer == "none") else jax.nn.softmax(raw_logits(logits, r), axis=-1)
         if explore:
             q = behaviour(q, allowed)
         action = _sample(k_act, q)
@@ -221,8 +244,8 @@ def make_train(cfg: Config, progress=None):
                    reward=reward, done=done, game_over=info["game_over"], score=info["score"],
                    length=info["length"], rule_active=rule_active,
                    violation=rule_active & ~_is_allowed(allowed, action),
-                   greedy_violation=rule_active & ~_is_allowed(allowed, jnp.argmax(p, -1)),
-                   mass=jnp.where(rule_active, (p * allowed).sum(-1), 0.0))
+                   greedy_violation=rule_active & ~_is_allowed(allowed, jnp.argmax(p_raw, -1)),
+                   mass=jnp.where(rule_active, (p_raw * allowed).sum(-1), 0.0))
         return (nobs, nstate, key), out
 
     def rollout_rates(traj):
@@ -263,8 +286,23 @@ def make_train(cfg: Config, progress=None):
         return {layer: evaluate(params, jax.random.fold_in(key, i), layer, n_envs)
                 for i, layer in enumerate(INFERENCE)}
 
+    def rule_head_reg(logits, r, allowed):
+        """Amortised CASPER-k (--rule-head): the task head trains like the layer alone (PPO, no regularizer);
+        the regularizer is applied to the combined logits with the task logits detached, so it trains only the
+        rule head r, plus an anchor 1/2 ||r_S||^2 pulling r to 0 on allowed actions (every state).
+        Returns (regularizer, CASPER-k-L restoration of the combined logits, anchor)."""
+        l_c = jax.lax.stop_gradient(logits) + r
+        logit_rest = casper_l_restoration(l_c, allowed, cfg.k, cfg.casper_delta)
+        if cfg.rule_restoration == "logit":
+            reg = logit_rest
+        else:
+            p_c = jax.nn.softmax(l_c, axis=-1)
+            z_c, _ = apply_model("casper_k", p_c, allowed, cfg.k, cfg.casper_eps)
+            reg = apply_reg(cfg.reg, p_c, z_c, allowed)
+        return reg, logit_rest, 0.5 * (jnp.where(allowed, r, 0.0) ** 2).sum(-1).mean()
+
     def loss_fn(params, batch, adv, targets):
-        logits, value = net.apply(params, batch["obs"])
+        logits, value, r = forward(params, batch["obs"])
         p, z, T, q = policy(logits, batch["allowed"], cfg.model)
         pi = behaviour(q, batch["allowed"])
         logp = _log_prob(pi, batch["action"])
@@ -275,9 +313,14 @@ def make_train(cfg: Config, progress=None):
         critic = 0.5 * jnp.maximum((value - targets) ** 2, (v_clip - targets) ** 2).mean()
         entropy = -jnp.where(pi > 0, pi * jnp.log(jnp.maximum(pi, 1e-30)), 0.0).sum(-1).mean()
         zr = gated(p, z, batch["allowed"])
-        logit_restoration = casper_l_restoration(logits, batch["allowed"], cfg.k, cfg.casper_delta)
-        reg = logit_restoration if cfg.reg == "casper_l_restoration" else apply_reg(cfg.reg, p, zr, batch["allowed"])
+        if cfg.rule_head:  # amortised CASPER-k: the regularizer trains only the rule head (see rule_head_reg)
+            reg, logit_restoration, rule_anchor = rule_head_reg(logits, r, batch["allowed"])
+        else:
+            logit_restoration = casper_l_restoration(logits, batch["allowed"], cfg.k, cfg.casper_delta)
+            reg = logit_restoration if cfg.reg == "casper_l_restoration" else apply_reg(cfg.reg, p, zr, batch["allowed"])
         total = actor + cfg.vf_coef * critic - cfg.ent_coef * entropy + cfg.reg_lambda * reg
+        if cfg.rule_head:
+            total = total + cfg.rule_anchor_coef * rule_anchor
         return total, dict(actor=actor, critic=critic, entropy=entropy,
                            # every regularizer is logged for every method, whichever one is trained
                            restoration=apply_reg("casper_restoration", p, zr, batch["allowed"]),  # as trained
@@ -288,6 +331,7 @@ def make_train(cfg: Config, progress=None):
                            restoration_all_steps=apply_reg("casper_restoration", p, z, batch["allowed"]),
                            semantic_loss=apply_reg("semantic_loss", p, z, batch["allowed"]),
                            logit_restoration=logit_restoration,
+                           **({"rule_anchor": rule_anchor} if cfg.rule_head else {}),
                            approx_kl=((ratio - 1) - (logp - batch["logq"])).mean())
 
     def train(rng):
@@ -305,7 +349,7 @@ def make_train(cfg: Config, progress=None):
             params, opt_state, env_carry = carry
             env_carry, traj = jax.lax.scan(lambda c, _: env_step(params, c, cfg.model, True),
                                            env_carry, None, cfg.num_steps)
-            _, last_value = net.apply(params, env_carry[0])
+            _, last_value, _ = forward(params, env_carry[0])
 
             def gae_step(c, t):
                 gae, next_value = c
