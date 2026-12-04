@@ -110,6 +110,8 @@ def build(cfg: Config):
             z_c, _ = apply_model("casper_k", p_c, allowed, cfg.k, cfg.casper_eps)
             if cfg.rule_restoration == "logit":
                 reg = casper_l_restoration(jax.lax.stop_gradient(logits) + r, allowed, cfg.k, cfg.casper_l_delta)
+            elif cfg.rule_restoration == "sl":
+                reg = apply_reg("semantic_loss", p_c, z_c, allowed)
             else:
                 reg = apply_reg(cfg.reg, p_c, z_c, allowed)
             anchor = 0.5 * (jnp.where(allowed, r, 0.0) ** 2).sum(-1).mean()

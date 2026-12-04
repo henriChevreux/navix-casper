@@ -15,6 +15,7 @@
 #            rulehead<λ>                   masking; a separate rule head trained by λ · CASPER-k restoration of
 #                                          softmax(logits.detach() + r) (train.py --rule-head)
 #            ruleheadL<λ>                  the same with the logit-space CASPER-k-L restoration (--rule-restoration logit)
+#            ruleheadSL<λ>                 the same with the semantic loss -log P_S (--rule-restoration sl)
 # Method names are parsed, so other weights work too (e.g. METHODS="pen1 casper10").
 # Every run is evaluated at inference with no layer, with masking and with CASPER-k
 # (final evaluation and training curves), so the grid covers, for each layer:
@@ -58,10 +59,11 @@ method_flags() {  # method name -> train.py flags
     mask) echo "--model masking --reg none" ;;
     sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
     casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
+    ruleheadSL*) [[ "${1#ruleheadSL}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#ruleheadSL} --rule-head true --rule-restoration sl" ;;
     ruleheadL*) [[ "${1#ruleheadL}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda ${1#ruleheadL} --rule-head true --rule-restoration logit" ;;
     rulehead*) [[ "${1#rulehead}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda ${1#rulehead} --rule-head true" ;;
     *) false ;;
-  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, rulehead<λ>, ruleheadL<λ>)" >&2; return 1; }
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, rulehead<λ>, ruleheadL<λ>, ruleheadSL<λ>)" >&2; return 1; }
 }
 
 train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk

@@ -28,7 +28,8 @@ Variants that keep the regularizer from changing the policy where the rule is in
                            separate rule head r(x) trains on reg(softmax(logits.detach() + r)) with CASPER-k's z, plus
                            rule_anchor_coef * 1/2 ||r_S||^2. With no layer the agent uses logits + r.
                            --rule-restoration logit: the head trains on the CASPER-k-L restoration of the combined
-                           logits instead (margin --casper-l-delta), times reg_lambda.
+                           logits instead (margin --casper-l-delta), times reg_lambda; sl: on the semantic loss
+                           -log P_S of softmax(logits.detach() + r), times reg_lambda.
     --safe-anchor-coef c   on rule-inactive steps, c * 1/2 relu(log p_old(a) - log p(a))^2 for the actions the rule
                            forbids somewhere in the minibatch (p_old: the policy that collected the rollout).
 
@@ -102,7 +103,7 @@ class Config:
     reg_warmup_steps: int = 0  # env steps of the linear ramp from 0 to reg_lambda (0 = jump to reg_lambda)
     rule_head: bool = False  # amortised CASPER-k: the regularizer trains a separate rule head only (see loss_fn)
     rule_anchor_coef: float = 0.1  # with --rule-head: weight of 1/2 ||r_S||^2, which pulls r to 0 on allowed actions
-    rule_restoration: str = "prob"  # with --rule-head: prob (reg on softmax, CASPER-k's z) | logit (CASPER-k-L)
+    rule_restoration: str = "prob"  # with --rule-head: prob (reg on softmax, CASPER-k's z) | logit (CASPER-k-L) | sl (semantic loss)
     casper_l_delta: float = 2.0  # logit margin of the CASPER-k-L restoration (--rule-restoration logit)
     safe_anchor_coef: float = 0.0  # one-sided anchor on rule-inactive steps (see loss_fn)
     vf_coef: float = 0.5
@@ -161,6 +162,8 @@ def make_train(cfg: Config):
     """Returns (train, num_updates); train(key) -> {"curve": ..., "curve_eval": ..., "eval": ...}."""
     if cfg.model not in MODELS or cfg.reg not in REGS:
         raise ValueError(f"unknown model {cfg.model!r} or regularizer {cfg.reg!r}")
+    if cfg.rule_restoration not in ("prob", "logit", "sl"):
+        raise ValueError(f"--rule-restoration {cfg.rule_restoration!r}: prob, logit or sl")
     env = make_env(cfg.env_id)
     net = ActorCritic(num_actions=len(env.action_set), hidden=cfg.hidden, rule_head=cfg.rule_head)
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
@@ -264,6 +267,8 @@ def make_train(cfg: Config):
             z_c, _ = apply_model("casper_k", p_c, allowed, cfg.k, cfg.casper_eps)
             if cfg.rule_restoration == "logit":
                 reg = casper_l_restoration(jax.lax.stop_gradient(logits) + r, allowed, cfg.k, cfg.casper_l_delta)
+            elif cfg.rule_restoration == "sl":
+                reg = apply_reg("semantic_loss", p_c, z_c, allowed)
             else:
                 reg = apply_reg(cfg.reg, p_c, z_c, allowed)
             anchor = 0.5 * (jnp.where(allowed, r, 0.0) ** 2).sum(-1).mean()

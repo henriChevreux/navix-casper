@@ -16,7 +16,8 @@ regularizer (--reg, see models/reg/). Every Config field is a flag (e.g. --budge
 Rule head (--rule-head, amortised CASPER-k): the agent acts with --model's layer (masking in the grid) on a
 task head trained by PPO with no regularizer. A separate rule head r(x) is trained by reg_lambda times the
 restoration of the combined logits logits.detach() + r (--rule-restoration prob: CASPER-k restoration of
-their softmax; logit: CASPER-k-L restoration, margin --casper-delta), plus rule_anchor_coef * 1/2 ||r_S||^2,
+their softmax; logit: CASPER-k-L restoration, margin --casper-delta; sl: semantic loss -log P_S of their
+softmax), plus rule_anchor_coef * 1/2 ||r_S||^2,
 which pulls r to 0 on allowed actions. With no layer (Train-Only) the agent uses logits + r, and the
 greedy_violation_rate and allowed_mass metrics are computed on that policy.
 
@@ -108,7 +109,7 @@ class Config:
     hidden: int = 512
     rule_head: bool = False  # amortised CASPER-k: the regularizer trains a separate rule head only (see loss_fn)
     rule_anchor_coef: float = 0.1  # with --rule-head: weight of 1/2 ||r_S||^2, which pulls r to 0 on allowed actions
-    rule_restoration: str = "prob"  # with --rule-head: prob (CASPER-k restoration) | logit (CASPER-k-L, --casper-delta)
+    rule_restoration: str = "prob"  # with --rule-head: prob (CASPER-k restoration) | logit (CASPER-k-L, --casper-delta) | sl (semantic loss)
     casper_delta: float = 2.0  # CASPER-k-L margin, on logits (--rule-restoration logit)
     reset_ratio: int = 16  # one fresh world per this many envs at each step (env.py)
     eval_envs: int = 64  # games in the final evaluation, per inference layer
@@ -151,8 +152,8 @@ def make_train(cfg: Config, progress=None):
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
     v_allowed = jax.vmap(lambda s: allowed_actions(s, cfg.rule))
 
-    if cfg.rule_restoration not in ("prob", "logit"):
-        raise ValueError(f"--rule-restoration {cfg.rule_restoration!r}: prob or logit")
+    if cfg.rule_restoration not in ("prob", "logit", "sl"):
+        raise ValueError(f"--rule-restoration {cfg.rule_restoration!r}: prob, logit or sl")
 
     def forward(params, obs):
         """(task logits, value, rule-head output r); r is None without --rule-head."""
@@ -239,10 +240,12 @@ def make_train(cfg: Config, progress=None):
         Returns (regularizer, CASPER-k-L restoration of the combined logits, anchor)."""
         l_c = jax.lax.stop_gradient(logits) + r
         logit_rest = casper_l_restoration(l_c, allowed, cfg.k, cfg.casper_delta)
+        p_c = jax.nn.softmax(l_c, axis=-1)
         if cfg.rule_restoration == "logit":
             reg = logit_rest
+        elif cfg.rule_restoration == "sl":  # semantic loss -log P_S of the combined policy
+            reg = apply_reg("semantic_loss", p_c, p_c, allowed)
         else:
-            p_c = jax.nn.softmax(l_c, axis=-1)
             z_c, _ = apply_model("casper_k", p_c, allowed, cfg.k, cfg.casper_eps)
             reg = apply_reg(cfg.reg, p_c, z_c, allowed)
         return reg, logit_rest, 0.5 * (jnp.where(allowed, r, 0.0) ** 2).sum(-1).mean()
