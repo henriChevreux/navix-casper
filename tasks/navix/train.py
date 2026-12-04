@@ -30,6 +30,8 @@ Variants that keep the regularizer from changing the policy where the rule is in
                            --rule-restoration logit: the head trains on the CASPER-k-L restoration of the combined
                            logits instead (margin --casper-l-delta), times reg_lambda; sl: on the semantic loss
                            -log P_S of softmax(logits.detach() + r), times reg_lambda.
+    --unc-coef c           Loss = projected loss + c * unconstrained loss: the PPO loss on the layer's policy, plus the
+                           same clipped PPO loss (same actions, same advantages) on the raw softmax p, no layer.
     --safe-anchor-coef c   on rule-inactive steps, c * 1/2 relu(log p_old(a) - log p(a))^2 for the actions the rule
                            forbids somewhere in the minibatch (p_old: the policy that collected the rollout).
 
@@ -106,6 +108,7 @@ class Config:
     rule_restoration: str = "prob"  # with --rule-head: prob (reg on softmax, CASPER-k's z) | logit (CASPER-k-L) | sl (semantic loss)
     casper_l_delta: float = 2.0  # logit margin of the CASPER-k-L restoration (--rule-restoration logit)
     safe_anchor_coef: float = 0.0  # one-sided anchor on rule-inactive steps (see loss_fn)
+    unc_coef: float = 0.0  # weight of the unconstrained loss: PPO on the raw softmax p, no layer (see loss_fn)
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     hidden: int = 128
@@ -216,6 +219,8 @@ def make_train(cfg: Config):
                     p_forward=p[:, FORWARD])
         if cfg.safe_anchor_coef > 0:
             info["logits_old"] = logits
+        if cfg.unc_coef > 0:
+            info["logp_raw"] = _log_prob(p, action)
         return (nts, key), info
 
     def rates(traj):
@@ -288,6 +293,14 @@ def make_train(cfg: Config):
             safe_anchor = 0.5 * ((drop * protected) ** 2).sum(-1).dot(safe) / jnp.maximum(safe.sum(), 1)
             total = total + cfg.safe_anchor_coef * safe_anchor
             extra.update(safe_anchor=safe_anchor)
+        if cfg.unc_coef > 0:
+            # Unconstrained loss: the same clipped PPO objective, same actions and advantages, on the network's raw
+            # softmax p (no layer, no top-k), so the raw policy is trained by the reward as well as the projected one.
+            logp_u = _log_prob(p, batch["action"])
+            ratio_u = jnp.exp(logp_u - batch["logp_raw"])
+            actor_u = -jnp.minimum(ratio_u * adv, jnp.clip(ratio_u, 1 - cfg.clip_eps, 1 + cfg.clip_eps) * adv).mean()
+            total = total + cfg.unc_coef * actor_u
+            extra.update(actor_unconstrained=actor_u)
         return total, dict(actor=actor, critic=critic, entropy=entropy, masked_entropy=m_ent,
                            reg_lambda=jnp.asarray(reg_lambda, jnp.float32), **extra,
                            # every regularizer is logged for every method, whichever one is trained
@@ -321,7 +334,7 @@ def make_train(cfg: Config):
             _, adv = jax.lax.scan(gae_step, (jnp.zeros_like(last_value), last_value),
                                   {k: traj[k] for k in ("reward", "done", "value")}, reverse=True)
             data = {k: traj[k] for k in ("obs", "allowed", "action", "logq", "value")
-                    + (("logits_old",) if cfg.safe_anchor_coef > 0 else ())}
+                    + (("logits_old",) if cfg.safe_anchor_coef > 0 else ()) + (("logp_raw",) if cfg.unc_coef > 0 else ())}
             flat = jax.tree.map(lambda x: x.reshape((-1,) + x.shape[2:]), (data, adv, adv + traj["value"]))
             n = cfg.num_envs * cfg.num_steps
 

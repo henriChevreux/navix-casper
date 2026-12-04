@@ -29,6 +29,12 @@ Tasks used in the experiment (all episodes capped at MAX_STEPS = 100):
   Navix-Dynamic-Obstacles-16x16-Random-v0   (ours) the same in a 16x16 room with 8 balls (NAVIX only
                                             registers 16x16 with a fixed start)
   Navix-DistShift1-v0             walk past a lava strip on one fixed map (lava is not terminal)
+  Navix-LavaCrossingS9N2-Cost-v0  (ours) LavaCrossingS9N2 where staying on the same tile costs: every step that
+                                  leaves the agent on its tile (a turn, or forward into a wall) gives STAY_COST
+                                  (-0.01). Otherwise as LavaCrossingS9N2: +1 at the goal, lava ends the episode
+                                  with 0, same layouts and rule. In the original, turning in place is as good as
+                                  anything short of the goal, and on N2 the unconstrained agent learns to stop
+                                  moving forward (no layer, seed 0: success 0).
 
 Dynamic-Obstacles: NAVIX versions disagree on what a collision does, so we fix MiniGrid's
 semantics on every version: moving forward into a ball ends the episode with reward -1; a ball
@@ -52,6 +58,9 @@ FETCH = "Navix-Fetch-5x5-N2-v0"
 GOTO_DOOR = "Navix-GoToDoor-5x5-v0"
 MAX_STEPS = 100  # the same horizon on every task and NAVIX version (NAVIX >= 0.8 defaults to 4 * H * W)
 FROZEN_OBSTACLES = "Navix-Frozen-Obstacles-6x6-v0"
+# LavaCrossing variants where staying on the same tile costs: id -> the NAVIX task they modify
+STAY_COST_TASKS = {"Navix-LavaCrossingS9N2-Cost-v0": "Navix-LavaCrossingS9N2-v0"}
+STAY_COST = -0.01
 # Dynamic-Obstacles rooms NAVIX does not register: id -> DynamicObstacles.create arguments
 CUSTOM_OBSTACLES = {
     "Navix-Dynamic-Obstacles-16x16-Random-v0": dict(height=16, width=16, n_obstacles=8, random_start=True),
@@ -65,6 +74,8 @@ def make_env(env_id: str):
         return nx.make(env_id, action_set=MINIGRID_ACTIONS, max_steps=MAX_STEPS,
                        reward_fn=_door_reward, termination_fn=_door_termination)
     kwargs = dict(action_set=ACTIONS, max_steps=MAX_STEPS)
+    if env_id in STAY_COST_TASKS:  # STAY_COST on every step that does not change the agent's tile
+        return nx.make(STAY_COST_TASKS[env_id], reward_fn=_stay_cost_reward, **kwargs)
     if env_id == FROZEN_OBSTACLES:  # Dynamic-Obstacles whose balls never move
         env_id = "Navix-Dynamic-Obstacles-6x6-v0"
         kwargs["transitions_fn"] = nx.transitions.deterministic_transition
@@ -159,6 +170,12 @@ def _door_termination(prev_state, action, state) -> jax.Array:
 
 def _door_reward(prev_state, action, state) -> jax.Array:
     return jnp.asarray((action == DONE) & _next_to_target(prev_state), dtype=jnp.float32)
+
+
+def _stay_cost_reward(prev_state, action, state) -> jax.Array:
+    goal = nx.rewards.on_goal_reached(prev_state, action, state)
+    stayed = jnp.all(prev_state.get_player(0).position == state.get_player(0).position)
+    return jnp.asarray(goal + STAY_COST * stayed, dtype=jnp.float32)
 
 
 def _obstacle_reward(prev_state, action, state) -> jax.Array:

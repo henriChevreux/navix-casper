@@ -87,6 +87,8 @@ def build(cfg: Config):
                     greedy_violation=rule_active & ~_is_allowed(allowed, jnp.argmax(p_raw, -1)))
         if cfg.safe_anchor_coef > 0:
             info["logits_old"] = logits
+        if cfg.unc_coef > 0:
+            info["logp_raw"] = _log_prob(p, action)
         return (nts, key), info
 
     reg_lambda_at = reg_lambda_schedule(cfg)
@@ -128,6 +130,14 @@ def build(cfg: Config):
             safe_anchor = 0.5 * ((drop * protected) ** 2).sum(-1).dot(safe) / jnp.maximum(safe.sum(), 1)
             total = total + cfg.safe_anchor_coef * safe_anchor
             extra.update(safe_anchor=safe_anchor)
+        if cfg.unc_coef > 0:  # as in train.py's loss_fn
+            # Unconstrained loss: the same clipped PPO objective, same actions and advantages, on the network's raw
+            # softmax p (no layer, no top-k), so the raw policy is trained by the reward as well as the projected one.
+            logp_u = _log_prob(p, batch["action"])
+            ratio_u = jnp.exp(logp_u - batch["logp_raw"])
+            actor_u = -jnp.minimum(ratio_u * adv, jnp.clip(ratio_u, 1 - cfg.clip_eps, 1 + cfg.clip_eps) * adv).mean()
+            total = total + cfg.unc_coef * actor_u
+            extra.update(actor_unconstrained=actor_u)
         return total, dict(entropy=entropy, masked_entropy=m_ent, reg_lambda=jnp.asarray(reg_lambda, jnp.float32),
                            restoration=apply_reg("casper_restoration", p, z, allowed), **extra)
 
@@ -155,7 +165,7 @@ def build(cfg: Config):
         _, adv = jax.lax.scan(gae_step, (jnp.zeros_like(last_value), last_value),
                               {k: traj[k] for k in ("reward", "done", "value")}, reverse=True)
         data = {k: traj[k] for k in ("obs", "allowed", "action", "logq", "value")
-                + (("logits_old",) if cfg.safe_anchor_coef > 0 else ())}
+                + (("logits_old",) if cfg.safe_anchor_coef > 0 else ()) + (("logp_raw",) if cfg.unc_coef > 0 else ())}
         flat = jax.tree.map(lambda x: x.reshape((-1,) + x.shape[2:]), (data, adv, adv + traj["value"]))
         n = cfg.num_envs * cfg.num_steps
 
@@ -319,7 +329,7 @@ def main():
                 masked_ent_coef=cfg.masked_ent_coef, reg_warmup_start=cfg.reg_warmup_start,
                 reg_warmup_steps=cfg.reg_warmup_steps, rule_head=cfg.rule_head, rule_anchor_coef=cfg.rule_anchor_coef,
                 rule_restoration=cfg.rule_restoration, casper_l_delta=cfg.casper_l_delta,
-                safe_anchor_coef=cfg.safe_anchor_coef, seed=args.seed,
+                safe_anchor_coef=cfg.safe_anchor_coef, unc_coef=cfg.unc_coef, seed=args.seed,
                 budget=cfg.budget, max_steps=int(env.max_steps), actions=["left", "right", "forward"])
     (out / "rollouts.json").write_text(json.dumps(dict(meta=meta, snapshots=snaps)))
     print(f"wrote {out}", flush=True)

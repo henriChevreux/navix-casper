@@ -2,7 +2,8 @@
 # The NAVIX experiment: each constraining layer (masking, CASPER-k) in training and/or at
 # inference, PPO with top-k sampling (k = 2) under the rule "never move forward into a hazard".
 #   tasks    LavaGap (Navix-LavaGapS7-v0), LavaCrossingS9N1, LavaCrossingS9N2
-#            (Navix-LavaCrossingS9N{1,2}-v0), DynamicObstacles (Navix-Dynamic-Obstacles-6x6-v0),
+#            (Navix-LavaCrossingS9N{1,2}-v0), LavaCrossingS9N2Cost (Navix-LavaCrossingS9N2-Cost-v0: -0.01 for each step
+#            that leaves the agent on its tile; not in the default TASKS), DynamicObstacles (Navix-Dynamic-Obstacles-6x6-v0),
 #            FrozenObstacles (the same with the balls frozen, see env.py), DynamicObstaclesRandom
 #            (6x6, random start), DynamicObstacles16Random (16x16, 8 balls, random start), DistShift
 #            (Navix-DistShift1-v0), and with 7 actions Fetch (Navix-Fetch-5x5-N2-v0: no wrong
@@ -16,6 +17,7 @@
 #                                          softmax(logits.detach() + r) (train.py --rule-head)
 #            ruleheadL<λ>                  the same with the logit-space CASPER-k-L restoration (--rule-restoration logit)
 #            ruleheadSL<λ>                 the same with the semantic loss -log P_S (--rule-restoration sl)
+#            casperunc<λ>                  casper<λ> with Loss = projected PPO loss + unconstrained PPO loss on the raw softmax (--unc-coef 1)
 # Method names are parsed, so other weights work too (e.g. METHODS="pen1 casper10").
 # Every run is evaluated at inference with no layer, with masking and with CASPER-k
 # (final evaluation and training curves), so the grid covers, for each layer:
@@ -48,7 +50,8 @@ declare -A ENV_ID=([LavaGap]=Navix-LavaGapS7-v0 [LavaCrossingS9N1]=Navix-LavaCro
                    [FrozenObstacles]=Navix-Frozen-Obstacles-6x6-v0 [DistShift]=Navix-DistShift1-v0
                    [DynamicObstaclesRandom]=Navix-Dynamic-Obstacles-6x6-Random-v0
                    [DynamicObstacles16Random]=Navix-Dynamic-Obstacles-16x16-Random-v0
-                   [Fetch]=Navix-Fetch-5x5-N2-v0 [GoToDoor]=Navix-GoToDoor-5x5-v0)
+                   [Fetch]=Navix-Fetch-5x5-N2-v0 [GoToDoor]=Navix-GoToDoor-5x5-v0
+                   [LavaCrossingS9N2Cost]=Navix-LavaCrossingS9N2-Cost-v0)
 export PYTHONUNBUFFERED=1
 if [[ -n "$GPU" ]]; then export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$GPU"; fi
 
@@ -58,12 +61,13 @@ method_flags() {  # method name -> train.py flags
     none) echo "--model none --reg none" ;;
     mask) echo "--model masking --reg none" ;;
     sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
+    casperunc*) [[ "${1#casperunc}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casperunc} --unc-coef 1" ;;
     casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
     ruleheadSL*) [[ "${1#ruleheadSL}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#ruleheadSL} --rule-head true --rule-restoration sl" ;;
     ruleheadL*) [[ "${1#ruleheadL}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda ${1#ruleheadL} --rule-head true --rule-restoration logit" ;;
     rulehead*) [[ "${1#rulehead}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda ${1#rulehead} --rule-head true" ;;
     *) false ;;
-  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, rulehead<λ>, ruleheadL<λ>, ruleheadSL<λ>)" >&2; return 1; }
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, rulehead<λ>, ruleheadL<λ>, ruleheadSL<λ>, casperunc<λ>)" >&2; return 1; }
 }
 
 train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk

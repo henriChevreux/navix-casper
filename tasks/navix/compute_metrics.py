@@ -35,25 +35,26 @@ from pathlib import Path
 import numpy as np
 
 TASKS = ["LavaGap", "LavaCrossingS9N1", "LavaCrossingS9N2", "DynamicObstacles", "FrozenObstacles",
-         "DynamicObstaclesRandom", "DynamicObstacles16Random", "DistShift", "Fetch", "GoToDoor"]
+         "DynamicObstaclesRandom", "DynamicObstacles16Random", "DistShift", "Fetch", "GoToDoor",
+         "LavaCrossingS9N2Cost"]
 LAYERS = {"masking": "Masking", "casper_k": "CASPER-k"}
 TRAIN_LAYER = {"none": "none", "mask": "masking", "sl": "masking", "casper": "casper_k",
                "caspergate": "casper_k", "casperskip": "casper_k",  # Asterix variants: gate, tilt
                "caspertilt": "casper_k", "caspertiltskip": "casper_k",
                "casperL": "masking",  # CASPER-k-L (Asterix) executes as masking
-               "rulehead": "masking", "ruleheadL": "masking", "ruleheadSL": "masking"}  # amortised CASPER-k: acts with masking
+               "rulehead": "masking", "ruleheadL": "masking", "ruleheadSL": "masking", "casperunc": "casper_k"}  # amortised CASPER-k: acts with masking
 FAMILY_NAME = {"none": "no layer", "mask": "masking", "sl": "masking + semantic loss",
                "casper": "CASPER-k", "caspergate": "CASPER-k, restoration gated",
                "casperskip": "CASPER-k gated", "caspertilt": "CASPER-k γ=1",
                "caspertiltskip": "CASPER-k γ=1 gated", "casperL": "CASPER-k-L (logit space)",
-               "rulehead": "CASPER-k rule head", "ruleheadL": "CASPER-k-L rule head", "ruleheadSL": "semantic-loss rule head"}
+               "rulehead": "CASPER-k rule head", "ruleheadL": "CASPER-k-L rule head", "ruleheadSL": "semantic-loss rule head", "casperunc": "CASPER-k + unconstrained loss"}
 WEIGHT_NAME = {"sl": "λ", "casper": "λr", "caspergate": "λr", "casperskip": "λr", "caspertilt": "λr",
-               "caspertiltskip": "λr", "casperL": "λr", "rulehead": "λr", "ruleheadL": "λr", "ruleheadSL": "λ"}
+               "caspertiltskip": "λr", "casperL": "λr", "rulehead": "λr", "ruleheadL": "λr", "ruleheadSL": "λ", "casperunc": "λr"}
 # Entity colours, the same in every figure: the first three categorical slots of the validated
 # palette for the regularized methods, neutral inks for the two baselines.
 COLOR = {"casper": "#257de0", "sl": "#00b894", "mask": "#3d3c39", "none": "#9b9a96",
          "caspergate": "#e8710a", "casperskip": "#a142d8", "caspertilt": "#d6336c", "caspertiltskip": "#8a5a00",
-         "casperL": "#c0392b", "rulehead": "#6a4ce2", "ruleheadL": "#f2a600", "ruleheadSL": "#1aa37a"}
+         "casperL": "#c0392b", "rulehead": "#6a4ce2", "ruleheadL": "#f2a600", "ruleheadSL": "#1aa37a", "casperunc": "#0b6fa4"}
 SETTINGS = [  # (name, trained with the layer?, evaluated with it?)
     ("Inference-Only", False, True),
     ("Train-Only", True, False),
