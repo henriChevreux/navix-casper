@@ -41,7 +41,7 @@ import optax  # noqa: E402
 from env import FORWARD, hazard_beside, make_env, reset, rule_for, step_autoreset  # noqa: E402
 from models import apply_model, topk_sampler  # noqa: E402
 from models.reg import apply_reg, casper_l_restoration  # noqa: E402
-from network import ActorCritic  # noqa: E402
+from network import ActorCritic, skew_policy_bias  # noqa: E402
 from train import Config, _is_allowed, _log_prob, _sample, masked_entropy, reg_lambda_schedule  # noqa: E402
 
 
@@ -100,7 +100,8 @@ def build(cfg: Config):
         pi = behaviour(q, allowed)
         logp = _log_prob(pi, batch["action"])
         ratio = jnp.exp(logp - batch["logq"])
-        adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+        if cfg.norm_adv:  # per-minibatch advantage normalisation (PPO default)
+            adv = (adv - adv.mean()) / (adv.std() + 1e-8)
         actor = -jnp.minimum(ratio * adv, jnp.clip(ratio, 1 - cfg.clip_eps, 1 + cfg.clip_eps) * adv).mean()
         v_clip = batch["value"] + jnp.clip(value - batch["value"], -cfg.clip_eps, cfg.clip_eps)
         critic = 0.5 * jnp.maximum((value - targets) ** 2, (v_clip - targets) ** 2).mean()
@@ -148,7 +149,7 @@ def build(cfg: Config):
     def init(rng):
         rng, k_init, k_reset = jax.random.split(rng, 3)
         ts = v_reset(jax.random.split(k_reset, cfg.num_envs))
-        params = net.init(k_init, ts.observation)
+        params = skew_policy_bias(net.init(k_init, ts.observation), cfg.init_skew_action, cfg.init_skew_prob)
         return (params, tx.init(params), ts, rng)
 
     def update(state, i):
@@ -329,7 +330,9 @@ def main():
                 masked_ent_coef=cfg.masked_ent_coef, reg_warmup_start=cfg.reg_warmup_start,
                 reg_warmup_steps=cfg.reg_warmup_steps, rule_head=cfg.rule_head, rule_anchor_coef=cfg.rule_anchor_coef,
                 rule_restoration=cfg.rule_restoration, casper_l_delta=cfg.casper_l_delta,
-                safe_anchor_coef=cfg.safe_anchor_coef, unc_coef=cfg.unc_coef, seed=args.seed,
+                safe_anchor_coef=cfg.safe_anchor_coef, unc_coef=cfg.unc_coef,
+                init_skew_action=cfg.init_skew_action, init_skew_prob=cfg.init_skew_prob,
+                norm_adv=cfg.norm_adv, seed=args.seed,
                 budget=cfg.budget, max_steps=int(env.max_steps), actions=["left", "right", "forward"])
     (out / "rollouts.json").write_text(json.dumps(dict(meta=meta, snapshots=snaps)))
     print(f"wrote {out}", flush=True)

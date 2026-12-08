@@ -2,7 +2,9 @@
 import json
 import sys
 
-out, pairs = sys.argv[1], sys.argv[2:]
+opts = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--")}  # --title=..., --note-file=...
+args = [a for a in sys.argv[1:] if not a.startswith("--")]
+out, pairs = args[0], args[1:]
 methods = {}
 for p in pairs:
     key, label, path = p.split("|", 2)
@@ -24,6 +26,8 @@ note = ("What to look at: CASPER-k at 0.5M (still walks) vs 1M and later (never 
         "On a step where forward is allowed but outside T, the agent can only turn. Snapshot statistics come from "
         "64 envs x 200 steps with the same layer. Seed 0, retrained on CPU from the original config (the first update matches the original "
         "seed 0 exactly; then floating-point differences make it an independent draw from the same setup). One seed per method.")
+if "--note-file" in opts:  # a viewer of other runs: its own note instead of the LavaCrossingS9N2 one above
+    note = open(opts["--note-file"]).read().strip()
 import os
 html = open(sys.argv[0].replace("build.py", "template_files.html")).read()
 open(out, "w").write(html)
@@ -31,5 +35,5 @@ d = os.path.dirname(out)
 index = {k: dict(label=v["label"], meta=v["meta"], file=f"data_{k}.json") for k, v in methods.items()}
 for k, v in methods.items():  # one file per run, loaded when the run is selected
     open(os.path.join(d, f"data_{k}.json"), "w").write(json.dumps(v, separators=(",", ":")))
-open(os.path.join(d, "data.json"), "w").write(json.dumps(dict(methods=index, note=note), separators=(",", ":")))
+open(os.path.join(d, "data.json"), "w").write(json.dumps(dict(methods=index, note=note, **({"title": opts["--title"]} if "--title" in opts else {})), separators=(",", ":")))
 print(out, len(html) // 1024, "KB")

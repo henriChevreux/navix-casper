@@ -34,3 +34,16 @@ class ActorCritic(nn.Module):
 
 def _dense(n, scale):
     return nn.Dense(n, kernel_init=nn.initializers.orthogonal(scale))
+
+
+def skew_policy_bias(params, action: int, prob: float):
+    """Set the policy head's bias so that, at initialisation, softmax(logits) puts `prob` on `action` and spreads
+    the rest evenly (the logit kernel starts at scale 0.01, so this holds at every state). action < 0: unchanged."""
+    if action < 0:
+        return params
+    n = params["params"]["Dense_2"]["bias"].shape[0]  # Dense_2 = the policy logits (Dense_0, Dense_1: actor tower)
+    b = jnp.zeros(n).at[action].set(jnp.log(prob * (n - 1) / (1.0 - prob)))
+    new = jax.tree.map(lambda x: x, params)
+    new["params"]["Dense_2"]["bias"] = b
+    return new
+

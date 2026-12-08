@@ -73,7 +73,7 @@ import optax  # noqa: E402
 from env import FORWARD, hazard_beside, make_env, reset, rule_for, step_autoreset  # noqa: E402
 from models import MODELS, apply_model, topk_sampler  # noqa: E402
 from models.reg import REGS, apply_reg, casper_l_restoration  # noqa: E402
-from network import ActorCritic  # noqa: E402
+from network import ActorCritic, skew_policy_bias  # noqa: E402
 
 INFERENCE = MODELS  # every run is evaluated with each of these at inference: none, masking, casper_k
 RATES = ("episodes", "n_rule_active", "success_rate", "violation_rate", "greedy_violation_rate", "episode_return",
@@ -109,6 +109,9 @@ class Config:
     casper_l_delta: float = 2.0  # logit margin of the CASPER-k-L restoration (--rule-restoration logit)
     safe_anchor_coef: float = 0.0  # one-sided anchor on rule-inactive steps (see loss_fn)
     unc_coef: float = 0.0  # weight of the unconstrained loss: PPO on the raw softmax p, no layer (see loss_fn)
+    init_skew_action: int = -1  # >= 0: start the policy at init_skew_prob on this action (0 left, 1 right, 2 forward)
+    init_skew_prob: float = 0.9  # ... and (1 - init_skew_prob) / (n - 1) on each other action (network.skew_policy_bias)
+    norm_adv: bool = True  # normalise advantages per minibatch; false: raw GAE advantages (reward scale then matters)
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     hidden: int = 128
@@ -257,7 +260,8 @@ def make_train(cfg: Config):
         pi = behaviour(q, allowed)
         logp = _log_prob(pi, batch["action"])
         ratio = jnp.exp(logp - batch["logq"])
-        adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+        if cfg.norm_adv:  # per-minibatch advantage normalisation (PPO default)
+            adv = (adv - adv.mean()) / (adv.std() + 1e-8)
         actor = -jnp.minimum(ratio * adv, jnp.clip(ratio, 1 - cfg.clip_eps, 1 + cfg.clip_eps) * adv).mean()
         v_clip = batch["value"] + jnp.clip(value - batch["value"], -cfg.clip_eps, cfg.clip_eps)
         critic = 0.5 * jnp.maximum((value - targets) ** 2, (v_clip - targets) ** 2).mean()
@@ -312,7 +316,7 @@ def make_train(cfg: Config):
         rng, k_init, k_reset = jax.random.split(rng, 3)
         k_curve = jax.random.fold_in(k_reset, 1)  # independent of the training randomness
         ts = v_reset(jax.random.split(k_reset, cfg.num_envs))
-        params = net.init(k_init, ts.observation)
+        params = skew_policy_bias(net.init(k_init, ts.observation), cfg.init_skew_action, cfg.init_skew_prob)
         steps_per_update = cfg.num_minibatches * cfg.num_epochs
         lr = (lambda c: cfg.lr * (1.0 - (c // steps_per_update) / num_updates)) if cfg.anneal_lr else cfg.lr
         tx = optax.chain(optax.clip_by_global_norm(cfg.max_grad_norm), optax.adam(lr, eps=1e-5))
