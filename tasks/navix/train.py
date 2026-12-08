@@ -30,6 +30,9 @@ Variants that keep the regularizer from changing the policy where the rule is in
                            --rule-restoration logit: the head trains on the CASPER-k-L restoration of the combined
                            logits instead (margin --casper-l-delta), times reg_lambda; sl: on the semantic loss
                            -log P_S of softmax(logits.detach() + r), times reg_lambda.
+                           --rule-head-shared: r is a linear readout on the actor trunk's features instead of a
+                           separate tower; the rule loss reaches the trunk scaled by --rule-alpha (0: the trunk
+                           never sees it, 1: full feature sharing). The task head never gets it (logits.detach()).
     --unc-coef c           Loss = projected loss + c * unconstrained loss: the PPO loss on the layer's policy, plus the
                            same clipped PPO loss (same actions, same advantages) on the raw softmax p, no layer.
     --safe-anchor-coef c   on rule-inactive steps, c * 1/2 relu(log p_old(a) - log p(a))^2 for the actions the rule
@@ -106,6 +109,8 @@ class Config:
     rule_head: bool = False  # amortised CASPER-k: the regularizer trains a separate rule head only (see loss_fn)
     rule_anchor_coef: float = 0.1  # with --rule-head: weight of 1/2 ||r_S||^2, which pulls r to 0 on allowed actions
     rule_restoration: str = "prob"  # with --rule-head: prob (reg on softmax, CASPER-k's z) | logit (CASPER-k-L) | sl (semantic loss)
+    rule_head_shared: bool = False  # with --rule-head: r = linear readout on the actor trunk (alpha-shared rule head)
+    rule_alpha: float = 1.0  # with --rule-head-shared: scale of the rule loss's gradient into the trunk, in [0, 1]
     casper_l_delta: float = 2.0  # logit margin of the CASPER-k-L restoration (--rule-restoration logit)
     safe_anchor_coef: float = 0.0  # one-sided anchor on rule-inactive steps (see loss_fn)
     unc_coef: float = 0.0  # weight of the unconstrained loss: PPO on the raw softmax p, no layer (see loss_fn)
@@ -170,8 +175,13 @@ def make_train(cfg: Config):
         raise ValueError(f"unknown model {cfg.model!r} or regularizer {cfg.reg!r}")
     if cfg.rule_restoration not in ("prob", "logit", "sl"):
         raise ValueError(f"--rule-restoration {cfg.rule_restoration!r}: prob, logit or sl")
+    if cfg.rule_head_shared and not cfg.rule_head:
+        raise ValueError("--rule-head-shared needs --rule-head true")
+    if not 0.0 <= cfg.rule_alpha <= 1.0:
+        raise ValueError(f"--rule-alpha {cfg.rule_alpha}: must be in [0, 1]")
     env = make_env(cfg.env_id)
-    net = ActorCritic(num_actions=len(env.action_set), hidden=cfg.hidden, rule_head=cfg.rule_head)
+    net = ActorCritic(num_actions=len(env.action_set), hidden=cfg.hidden, rule_head=cfg.rule_head,
+                      rule_shared=cfg.rule_head_shared, rule_alpha=cfg.rule_alpha)
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
     eval_steps = cfg.eval_steps or 2 * env.max_steps
     v_allowed = jax.vmap(rule_for(cfg.env_id))

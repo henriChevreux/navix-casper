@@ -34,3 +34,28 @@ def test_tiny_run(env_id, model, reg):
         assert float(np.nanmax(out["curve_eval"][layer]["violation_rate"])) == 0.0
     if model != "none":
         assert float(np.max(out["curve"]["violation_rate"])) == 0.0
+
+
+@pytest.mark.parametrize("alpha", [0.0, 0.3, 1.0])
+def test_alpha_shared_rule_head(alpha):
+    """ruleheadA<alpha>: runs, never violates with masking, and the rule loss reaches the trunk scaled by alpha."""
+    import jax.numpy as jnp
+    from network import ActorCritic
+    cfg = Config(env_id="Navix-LavaCrossingS9N2-v0", model="masking", reg="casper_restoration", rule_head=True,
+                 rule_restoration="logit", rule_head_shared=True, rule_alpha=alpha, budget=5 * 16 * 16, num_envs=16,
+                 num_steps=16, num_minibatches=2, num_epochs=1, eval_envs=8, eval_steps=32, curve_every=2, curve_envs=4)
+    train, _ = make_train(cfg)
+    out = jax.device_get(jax.jit(train)(jax.random.PRNGKey(0)))
+    assert float(np.max(out["curve"]["violation_rate"])) == 0.0
+    assert float(out["eval"]["masking"]["violation_rate"]) == 0.0
+    # gradient of a loss on r alone: trunk gets alpha x the alpha = 1 gradient, the task logits head gets none
+    obs = jnp.asarray(np.random.default_rng(0).integers(0, 4, (5, 7, 7, 3)))
+    grads = {}
+    for a in (alpha, 1.0):
+        net = ActorCritic(num_actions=3, rule_head=True, rule_shared=True, rule_alpha=a)
+        params = net.init(jax.random.PRNGKey(1), obs)
+        grads[a] = jax.grad(lambda p: (net.apply(p, obs)[2] ** 2).sum() + 0.0 * jnp.sum(net.apply(p, obs)[0]))(params)
+    for layer in ("Dense_0", "Dense_1"):  # actor trunk
+        np.testing.assert_allclose(grads[alpha]["params"][layer]["kernel"], alpha * grads[1.0]["params"][layer]["kernel"],
+                                   rtol=1e-5, atol=1e-8)
+    assert float(jnp.abs(grads[alpha]["params"]["Dense_2"]["kernel"]).max()) == 0.0  # task logits: untouched

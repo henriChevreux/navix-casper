@@ -9,7 +9,9 @@ import jax.numpy as jnp
 class ActorCritic(nn.Module):
     num_actions: int = 3
     hidden: int = 128
-    rule_head: bool = False  # add a separate rule tower r(x), returned third (amortised CASPER-k, train.py)
+    rule_head: bool = False  # add a rule head r(x), returned third (amortised CASPER-k, train.py)
+    rule_shared: bool = False  # rule head = a linear readout on the actor trunk instead of a separate tower
+    rule_alpha: float = 1.0  # with rule_shared: gradient into the trunk from the rule head, scaled by alpha
 
     @nn.compact
     def __call__(self, obs):
@@ -27,6 +29,11 @@ class ActorCritic(nn.Module):
         value = _dense(1, 1.0)(c)[..., 0]
         if not self.rule_head:
             return logits, value
+        if self.rule_shared:
+            # alpha-shared rule head: G_alpha(a) = sg(a) + alpha (a - sg(a)) is the identity forward and scales
+            # the rule loss's gradient into the actor trunk by alpha (0: trunk untouched, 1: full sharing)
+            sg = jax.lax.stop_gradient(a)
+            return logits, value, _dense(self.num_actions, 0.01)(sg + self.rule_alpha * (a - sg))
         r = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(x))
         r = nn.tanh(_dense(self.hidden, jnp.sqrt(2))(r))
         return logits, value, _dense(self.num_actions, 0.01)(r)
