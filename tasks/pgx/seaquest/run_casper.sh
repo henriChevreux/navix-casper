@@ -10,6 +10,8 @@
 #   rulehead<λ> / ruleheadL<λ>   masking; a separate rule head trained by λ · CASPER-k restoration (prob
 #                                space) / CASPER-k-L restoration (logit space) of logits.detach() + r (train.py --rule-head)
 #   ruleheadSL<λ>                the same with the semantic loss -log P_S of softmax(logits.detach() + r)
+#   ruleheadA<α>                 alpha-shared rule head: ruleheadL1 with the rule head as a linear readout on the actor
+#                                trunk, its gradient into the trunk scaled by α (--rule-head-shared --rule-alpha α)
 # Method names are parsed, so other weights work too (e.g. METHODS="sl1 casper30").
 # Every run is evaluated at inference with no layer, with masking and with CASPER-k (final
 # evaluation and training curves): Inference-Only (the `none` run) | Train-Only | Train + Inference.
@@ -43,11 +45,12 @@ method_flags() {  # method name -> train.py flags
     mask) echo "--model masking --reg none" ;;
     sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
     casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
+    ruleheadA*) [[ "${1#ruleheadA}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda 1 --rule-head true --rule-restoration logit --rule-head-shared true --rule-alpha ${1#ruleheadA}" ;;
     ruleheadSL*) [[ "${1#ruleheadSL}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#ruleheadSL} --rule-head true --rule-restoration sl" ;;
     ruleheadL*) [[ "${1#ruleheadL}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda ${1#ruleheadL} --rule-head true --rule-restoration logit" ;;
     rulehead*) [[ "${1#rulehead}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda ${1#rulehead} --rule-head true" ;;
     *) false ;;
-  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, rulehead<λ>, ruleheadL<λ>, ruleheadSL<λ>)" >&2; return 1; }
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, rulehead<λ>, ruleheadL<λ>, ruleheadSL<λ>, ruleheadA<α>)" >&2; return 1; }
 }
 
 train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk

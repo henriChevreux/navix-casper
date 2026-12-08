@@ -17,7 +17,8 @@ Rule head (--rule-head, amortised CASPER-k): the agent acts with --model's layer
 task head trained by PPO with no regularizer. A separate rule head r(x) is trained by reg_lambda times the
 restoration of the combined logits logits.detach() + r (--rule-restoration prob: CASPER-k restoration of
 their softmax; logit: CASPER-k-L restoration, margin --casper-delta; sl: semantic loss -log P_S of their
-softmax), plus rule_anchor_coef * 1/2 ||r_S||^2,
+softmax), plus rule_anchor_coef * 1/2 ||r_S||^2 (--rule-head-shared: r is a linear readout on the actor trunk,
+whose gradient from the rule loss is scaled by --rule-alpha; the alpha-shared rule head, ruleheadA<alpha>),
 which pulls r to 0 on allowed actions. With no layer (Train-Only) the agent uses logits + r, and the
 greedy_violation_rate and allowed_mass metrics are computed on that policy.
 
@@ -111,6 +112,8 @@ class Config:
     rule_head: bool = False  # amortised CASPER-k: the regularizer trains a separate rule head only (see loss_fn)
     rule_anchor_coef: float = 0.1  # with --rule-head: weight of 1/2 ||r_S||^2, which pulls r to 0 on allowed actions
     rule_restoration: str = "prob"  # with --rule-head: prob (CASPER-k restoration) | logit (CASPER-k-L, --casper-delta) | sl (semantic loss)
+    rule_head_shared: bool = False  # with --rule-head: r = linear readout on the actor trunk (alpha-shared rule head)
+    rule_alpha: float = 1.0  # with --rule-head-shared: scale of the rule loss's gradient into the trunk, in [0, 1]
     casper_delta: float = 2.0  # CASPER-k-L margin, on logits (--rule-restoration logit)
     sticky: float = 0.1  # sticky-action probability (MinAtar's default)
     max_episode_steps: int = 10_000  # steps per game
@@ -151,7 +154,12 @@ def make_train(cfg: Config, progress=None):
     if cfg.model not in MODELS or cfg.reg not in REGS or cfg.rule not in RULES:
         raise ValueError(f"unknown model {cfg.model!r}, regularizer {cfg.reg!r} or rule {cfg.rule!r}")
     env = make_env(cfg.sticky, cfg.actions)
-    net = ActorCritic(num_actions=num_actions(cfg.actions), hidden=cfg.hidden, rule_head=cfg.rule_head)
+    if cfg.rule_head_shared and not cfg.rule_head:
+        raise ValueError("--rule-head-shared needs --rule-head true")
+    if not 0.0 <= cfg.rule_alpha <= 1.0:
+        raise ValueError(f"--rule-alpha {cfg.rule_alpha}: must be in [0, 1]")
+    net = ActorCritic(num_actions=num_actions(cfg.actions), hidden=cfg.hidden, rule_head=cfg.rule_head,
+                      rule_shared=cfg.rule_head_shared, rule_alpha=cfg.rule_alpha)
     num_updates = cfg.budget // (cfg.num_envs * cfg.num_steps)
     v_allowed = jax.vmap(lambda s: allowed_actions(s, cfg.oxygen_threshold, cfg.rule, cfg.actions))
 
