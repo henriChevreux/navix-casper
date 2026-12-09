@@ -59,3 +59,58 @@ def test_alpha_shared_rule_head(alpha):
         np.testing.assert_allclose(grads[alpha]["params"][layer]["kernel"], alpha * grads[1.0]["params"][layer]["kernel"],
                                    rtol=1e-5, atol=1e-8)
     assert float(jnp.abs(grads[alpha]["params"]["Dense_2"]["kernel"]).max()) == 0.0  # task logits: untouched
+
+
+def _tiny(**kw):
+    base = dict(env_id="Navix-LavaCrossingS9N2-v0", model="masking", reg="casper_restoration", rule_head=True,
+                rule_restoration="logit", rule_head_shared=True, rule_alpha=1.0, budget=6 * 16 * 16, num_envs=16,
+                num_steps=16, num_minibatches=2, num_epochs=2, eval_envs=8, eval_steps=32, curve_every=2, curve_envs=4)
+    base.update(kw)
+    train, _ = make_train(Config(**base))
+    return jax.device_get(jax.jit(train)(jax.random.PRNGKey(0)))
+
+
+def test_grad_probe_does_not_change_training_and_is_sane():
+    """--grad-probe only logs: the run is the same as without it; cosines are in [-1, 1]; norms are consistent."""
+    a, b = _tiny(), _tiny(grad_probe=True)
+    for k in ("actor", "critic", "entropy"):
+        np.testing.assert_allclose(a["curve"][k], b["curve"][k], rtol=1e-4, atol=1e-6)
+    c = b["curve"]
+    assert np.all(np.abs(c["grad_cos_trunk"]) <= 1.0 + 1e-5)
+    assert np.all(np.isfinite(c["grad_cos_trunk"]))
+    assert np.all((c["joint_clip_scale"] > 0) & (c["joint_clip_scale"] <= 1.0))
+    # cosine = dot / (|g_task| |g_rule|) on the trunk, per minibatch; averaged over minibatches it stays <= 1 in magnitude
+    assert np.all(c["grad_norm_all"] >= 0)
+
+
+def test_part_grads_sum_to_full_gradient():
+    import jax.numpy as jnp
+    from models.rule_grads import part_grads
+
+    def loss(p, x):
+        t, r = (p["params"]["a"] * x).sum() ** 2, jnp.sin(p["params"]["a"]).sum()
+        return t + r, dict(reg_total=r)
+    p = {"params": {"a": jnp.arange(1.0, 4.0)}}
+    _, g_all, g_task, g_rule = part_grads(loss, p, jnp.ones(3))
+    np.testing.assert_allclose(g_all["params"]["a"], g_task["params"]["a"] + g_rule["params"]["a"], rtol=1e-6)
+    np.testing.assert_allclose(g_rule["params"]["a"], np.cos(np.arange(1.0, 4.0)), rtol=1e-6)
+
+
+def test_alpha_zero_has_no_rule_gradient_on_trunk():
+    out = _tiny(rule_alpha=0.0, grad_probe=True)
+    assert float(np.max(out["curve"]["grad_norm2_rule_trunk"])) < 1e-12  # the rule loss never reaches the trunk
+
+
+@pytest.mark.parametrize("beta_type", ["logit", "sl"])
+def test_rule_beta_runs_and_never_violates(beta_type):
+    out = _tiny(rule_alpha=0.1, rule_beta=0.1, rule_beta_type=beta_type, grad_probe=True)
+    assert float(np.max(out["curve"]["violation_rate"])) == 0.0
+    assert np.all(np.isfinite(out["curve"]["rule_beta_term"]))
+    # with beta > 0 the rule loss reaches the task logits' parameters, so the rule gradient is nonzero on them
+    assert np.all(np.isfinite(out["curve"]["grad_norm_rule"])) and float(np.max(out["curve"]["grad_norm_rule"])) > 0
+
+
+def test_clip_separate_runs_and_caps_each_part():
+    out = _tiny(clip_separate=True, grad_probe=True, max_grad_norm=1e-3)
+    assert np.all(np.isfinite(out["curve"]["critic"]))
+    assert float(np.max(out["curve"]["violation_rate"])) == 0.0

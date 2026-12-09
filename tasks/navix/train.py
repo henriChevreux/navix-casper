@@ -77,6 +77,7 @@ from env import FORWARD, hazard_beside, make_env, reset, rule_for, step_autorese
 from models import MODELS, apply_model, topk_sampler  # noqa: E402
 from models.reg import REGS, apply_reg, casper_l_restoration  # noqa: E402
 from network import ActorCritic, skew_policy_bias  # noqa: E402
+from models.rule_grads import step_grads  # noqa: E402
 
 INFERENCE = MODELS  # every run is evaluated with each of these at inference: none, masking, casper_k
 RATES = ("episodes", "n_rule_active", "success_rate", "violation_rate", "greedy_violation_rate", "episode_return",
@@ -111,6 +112,10 @@ class Config:
     rule_restoration: str = "prob"  # with --rule-head: prob (reg on softmax, CASPER-k's z) | logit (CASPER-k-L) | sl (semantic loss)
     rule_head_shared: bool = False  # with --rule-head: r = linear readout on the actor trunk (alpha-shared rule head)
     rule_alpha: float = 1.0  # with --rule-head-shared: scale of the rule loss's gradient into the trunk, in [0, 1]
+    rule_beta: float = 0.0  # with --rule-head: weight of a rule loss on the TASK logits too (see loss_fn); 0 = none
+    rule_beta_type: str = "logit"  # that loss: logit (CASPER-k-L restoration of the task logits) | sl (semantic loss -log P_S)
+    clip_separate: bool = False  # clip the rule part of the gradient and the rest separately (models/rule_grads.py)
+    grad_probe: bool = False  # log the gradient interference between them (curve/grad_*, models/rule_grads.py)
     casper_l_delta: float = 2.0  # logit margin of the CASPER-k-L restoration (--rule-restoration logit)
     safe_anchor_coef: float = 0.0  # one-sided anchor on rule-inactive steps (see loss_fn)
     unc_coef: float = 0.0  # weight of the unconstrained loss: PPO on the raw softmax p, no layer (see loss_fn)
@@ -179,6 +184,8 @@ def make_train(cfg: Config):
         raise ValueError("--rule-head-shared needs --rule-head true")
     if not 0.0 <= cfg.rule_alpha <= 1.0:
         raise ValueError(f"--rule-alpha {cfg.rule_alpha}: must be in [0, 1]")
+    if cfg.rule_beta < 0 or cfg.rule_beta_type not in ("logit", "sl") or (cfg.rule_beta > 0 and not cfg.rule_head):
+        raise ValueError("--rule-beta needs --rule-head true, is >= 0, and --rule-beta-type is logit or sl")
     env = make_env(cfg.env_id)
     net = ActorCritic(num_actions=len(env.action_set), hidden=cfg.hidden, rule_head=cfg.rule_head,
                       rule_shared=cfg.rule_head_shared, rule_alpha=cfg.rule_alpha)
@@ -292,10 +299,16 @@ def make_train(cfg: Config):
                 reg = apply_reg(cfg.reg, p_c, z_c, allowed)
             anchor = 0.5 * (jnp.where(allowed, r, 0.0) ** 2).sum(-1).mean()
             reg_total = reg_lambda * reg + cfg.rule_anchor_coef * anchor
+            if cfg.rule_beta > 0:  # beta: a dose of the rule loss on the task logits themselves (the logit channel)
+                beta_term = (casper_l_restoration(logits, allowed, cfg.k, cfg.casper_l_delta) if cfg.rule_beta_type == "logit"
+                             else apply_reg("semantic_loss", p, z, allowed))
+                reg_total = reg_total + reg_lambda * cfg.rule_beta * beta_term
+                extra.update(rule_beta_term=beta_term)
             extra.update(rule_anchor=anchor, restoration_combined=apply_reg("casper_restoration", p_c, z_c, allowed))
         else:
             reg = apply_reg(cfg.reg, p, z, allowed)
             reg_total = reg_lambda * reg
+        extra.update(reg_total=reg_total)  # the rule part of the loss, for models/rule_grads.py
         total = actor + cfg.vf_coef * critic - cfg.ent_coef * entropy - cfg.masked_ent_coef * m_ent + reg_total
         if cfg.safe_anchor_coef > 0:
             # On rule-inactive steps, penalise any drop of log p(a) below the rollout policy's, for the actions the
@@ -329,7 +342,7 @@ def make_train(cfg: Config):
         params = skew_policy_bias(net.init(k_init, ts.observation), cfg.init_skew_action, cfg.init_skew_prob)
         steps_per_update = cfg.num_minibatches * cfg.num_epochs
         lr = (lambda c: cfg.lr * (1.0 - (c // steps_per_update) / num_updates)) if cfg.anneal_lr else cfg.lr
-        tx = optax.chain(optax.clip_by_global_norm(cfg.max_grad_norm), optax.adam(lr, eps=1e-5))
+        tx = optax.chain(*([] if cfg.clip_separate else [optax.clip_by_global_norm(cfg.max_grad_norm)]), optax.adam(lr, eps=1e-5))
         opt_state = tx.init(params)
         no_eval = {layer: dict.fromkeys(RATES, jnp.float32(jnp.nan)) for layer in INFERENCE}
 
@@ -358,7 +371,7 @@ def make_train(cfg: Config):
 
                 def minibatch_step(carry, mb):
                     params, opt_state = carry
-                    (_, logs), grads = jax.value_and_grad(loss_fn, has_aux=True)(params, *mb, reg_lambda_at(i))
+                    logs, grads = step_grads(cfg, loss_fn, params, *mb, reg_lambda_at(i))
                     updates, opt_state = tx.update(grads, opt_state, params)
                     return (optax.apply_updates(params, updates), opt_state), logs
 

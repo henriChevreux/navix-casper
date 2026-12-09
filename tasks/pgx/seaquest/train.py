@@ -78,6 +78,7 @@ from env import OXYGEN_THRESHOLD, RULES, allowed_actions, make_env, num_actions,
 from models import MODELS, apply_model, topk_sampler  # noqa: E402
 from models.reg import REGS, apply_reg, casper_l_restoration  # noqa: E402
 from network import ActorCritic  # noqa: E402
+from models.rule_grads import step_grads  # noqa: E402
 
 INFERENCE = MODELS  # every run is evaluated with each of these at inference: none, masking, casper_k
 RATES = ("episodes", "episode_return", "episode_length", "n_rule_active", "rule_active_per_episode",
@@ -114,6 +115,10 @@ class Config:
     rule_restoration: str = "prob"  # with --rule-head: prob (CASPER-k restoration) | logit (CASPER-k-L, --casper-delta) | sl (semantic loss)
     rule_head_shared: bool = False  # with --rule-head: r = linear readout on the actor trunk (alpha-shared rule head)
     rule_alpha: float = 1.0  # with --rule-head-shared: scale of the rule loss's gradient into the trunk, in [0, 1]
+    rule_beta: float = 0.0  # with --rule-head: weight of a rule loss on the TASK logits too (see loss_fn); 0 = none
+    rule_beta_type: str = "logit"  # that loss: logit (CASPER-k-L restoration of the task logits) | sl (semantic loss -log P_S)
+    clip_separate: bool = False  # clip the rule part of the gradient and the rest separately (models/rule_grads.py)
+    grad_probe: bool = False  # log the gradient interference between them (curve/grad_*, models/rule_grads.py)
     casper_delta: float = 2.0  # CASPER-k-L margin, on logits (--rule-restoration logit)
     sticky: float = 0.1  # sticky-action probability (MinAtar's default)
     max_episode_steps: int = 10_000  # steps per game
@@ -154,6 +159,8 @@ def make_train(cfg: Config, progress=None):
     if cfg.model not in MODELS or cfg.reg not in REGS or cfg.rule not in RULES:
         raise ValueError(f"unknown model {cfg.model!r}, regularizer {cfg.reg!r} or rule {cfg.rule!r}")
     env = make_env(cfg.sticky, cfg.actions)
+    if cfg.rule_beta < 0 or cfg.rule_beta_type not in ("logit", "sl") or (cfg.rule_beta > 0 and not cfg.rule_head):
+        raise ValueError("--rule-beta needs --rule-head true, is >= 0, and --rule-beta-type is logit or sl")
     if cfg.rule_head_shared and not cfg.rule_head:
         raise ValueError("--rule-head-shared needs --rule-head true")
     if not 0.0 <= cfg.rule_alpha <= 1.0:
@@ -280,10 +287,15 @@ def make_train(cfg: Config, progress=None):
             reg, logit_restoration, rule_anchor = rule_head_reg(logits, r, batch["allowed"])
         else:
             reg = apply_reg(cfg.reg, p, z, batch["allowed"])
-        total = actor + cfg.vf_coef * critic - cfg.ent_coef * entropy + cfg.reg_lambda * reg
+        reg_total = cfg.reg_lambda * reg
         if cfg.rule_head:
-            total = total + cfg.rule_anchor_coef * rule_anchor
-        return total, dict(actor=actor, critic=critic, entropy=entropy,
+            reg_total = reg_total + cfg.rule_anchor_coef * rule_anchor
+            if cfg.rule_beta > 0:  # beta: a dose of the rule loss on the task logits themselves (the logit channel)
+                beta_term = (casper_l_restoration(logits, batch["allowed"], cfg.k, cfg.casper_delta) if cfg.rule_beta_type == "logit"
+                             else apply_reg("semantic_loss", p, z, batch["allowed"]))
+                reg_total = reg_total + cfg.reg_lambda * cfg.rule_beta * beta_term
+        total = actor + cfg.vf_coef * critic - cfg.ent_coef * entropy + reg_total
+        return total, dict(actor=actor, critic=critic, entropy=entropy, reg_total=reg_total,
                            # every regularizer is logged for every method, whichever one is trained
                            restoration=apply_reg("casper_restoration", p, z, batch["allowed"]),
                            semantic_loss=apply_reg("semantic_loss", p, z, batch["allowed"]),
@@ -297,7 +309,7 @@ def make_train(cfg: Config, progress=None):
         params = net.init(k_init, obs)
         steps_per_update = cfg.num_minibatches * cfg.num_epochs
         lr = (lambda c: cfg.lr * (1.0 - (c // steps_per_update) / num_updates)) if cfg.anneal_lr else cfg.lr
-        tx = optax.chain(optax.clip_by_global_norm(cfg.max_grad_norm), optax.adam(lr, eps=1e-5))
+        tx = optax.chain(*([] if cfg.clip_separate else [optax.clip_by_global_norm(cfg.max_grad_norm)]), optax.adam(lr, eps=1e-5))
         opt_state = tx.init(params)
         no_eval = {layer: dict.fromkeys(RATES, jnp.float32(jnp.nan)) for layer in INFERENCE}
 
@@ -325,7 +337,7 @@ def make_train(cfg: Config, progress=None):
 
                 def minibatch_step(c, mb):
                     params, opt_state = c
-                    (_, logs), grads = jax.value_and_grad(loss_fn, has_aux=True)(params, *mb)
+                    logs, grads = step_grads(cfg, loss_fn, params, *mb)
                     updates, opt_state = tx.update(grads, opt_state, params)
                     return (optax.apply_updates(params, updates), opt_state), logs
 
