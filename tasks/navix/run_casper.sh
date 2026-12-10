@@ -17,10 +17,6 @@
 #                                          softmax(logits.detach() + r) (train.py --rule-head)
 #            ruleheadL<λ>                  the same with the logit-space CASPER-k-L restoration (--rule-restoration logit)
 #            ruleheadSL<λ>                 the same with the semantic loss -log P_S (--rule-restoration sl)
-#   ruleheadAC<α>                ruleheadA<α> with the rule part of the gradient clipped separately (--clip-separate true)
-#   ruleheadB<β> / ruleheadS<β>  ruleheadA0.1 plus β x the CASPER-k-L restoration (B) / the semantic loss (S) on the TASK
-#                                logits too (--rule-beta β --rule-beta-type logit|sl); another α: TRAIN_ARGS="--rule-alpha 0.3"
-#   ruleheadBZ<β> / ruleheadSZ<β>  the same with alpha = 0 (the rule loss reaches the task logits only through β: the pure logit channel)
 #            ruleheadA<α>                  alpha-shared rule head: ruleheadL1 with the rule head as a linear readout on
 #                                          the actor trunk, its gradient into the trunk scaled by α (--rule-head-shared)
 #            casperunc<λ>                  casper<λ> with Loss = projected PPO loss + unconstrained PPO loss on the raw softmax (--unc-coef 1)
@@ -69,17 +65,12 @@ method_flags() {  # method name -> train.py flags
     sl*) [[ "${1#sl}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#sl}" ;;
     casperunc*) [[ "${1#casperunc}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casperunc} --unc-coef 1" ;;
     casper*) [[ "${1#casper}" =~ $w ]] && echo "--model casper_k --reg casper_restoration --reg-lambda ${1#casper}" ;;
-    ruleheadBZ*) [[ "${1#ruleheadBZ}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda 1 --rule-head true --rule-restoration logit --rule-head-shared true --rule-alpha 0 --rule-beta ${1#ruleheadBZ} --rule-beta-type logit" ;;
-    ruleheadSZ*) [[ "${1#ruleheadSZ}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda 1 --rule-head true --rule-restoration logit --rule-head-shared true --rule-alpha 0 --rule-beta ${1#ruleheadSZ} --rule-beta-type sl" ;;
-    ruleheadAC*) [[ "${1#ruleheadAC}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda 1 --rule-head true --rule-restoration logit --rule-head-shared true --rule-alpha ${1#ruleheadAC} --clip-separate true" ;;
     ruleheadA*) [[ "${1#ruleheadA}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda 1 --rule-head true --rule-restoration logit --rule-head-shared true --rule-alpha ${1#ruleheadA}" ;;
     ruleheadSL*) [[ "${1#ruleheadSL}" =~ $w ]] && echo "--model masking --reg semantic_loss --reg-lambda ${1#ruleheadSL} --rule-head true --rule-restoration sl" ;;
-    ruleheadB*) [[ "${1#ruleheadB}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda 1 --rule-head true --rule-restoration logit --rule-head-shared true --rule-alpha 0.1 --rule-beta ${1#ruleheadB} --rule-beta-type logit" ;;
-    ruleheadS*) [[ "${1#ruleheadS}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda 1 --rule-head true --rule-restoration logit --rule-head-shared true --rule-alpha 0.1 --rule-beta ${1#ruleheadS} --rule-beta-type sl" ;;
     ruleheadL*) [[ "${1#ruleheadL}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda ${1#ruleheadL} --rule-head true --rule-restoration logit" ;;
     rulehead*) [[ "${1#rulehead}" =~ $w ]] && echo "--model masking --reg casper_restoration --reg-lambda ${1#rulehead} --rule-head true" ;;
     *) false ;;
-  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, rulehead<λ>, ruleheadL<λ>, ruleheadSL<λ>, ruleheadA<α>, ruleheadAC<α>, ruleheadB<β>, ruleheadS<β>, ruleheadBZ<β>, ruleheadSZ<β>, casperunc<λ>)" >&2; return 1; }
+  esac || { echo "unknown method '$1' (use none, mask, sl<λ>, casper<λ>, rulehead<λ>, ruleheadL<λ>, ruleheadSL<λ>, ruleheadA<α>, casperunc<λ>)" >&2; return 1; }
 }
 
 train_run() {  # DIR TRAIN_FLAGS...: one run; on a GPU memory error, retry with half the seed chunk

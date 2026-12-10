@@ -55,12 +55,6 @@ WEIGHT_NAME = {"sl": "λ", "casper": "λr", "caspergate": "λr", "casperskip": "
 COLOR = {"casper": "#257de0", "sl": "#00b894", "mask": "#3d3c39", "none": "#9b9a96",
          "caspergate": "#e8710a", "casperskip": "#a142d8", "caspertilt": "#d6336c", "caspertiltskip": "#8a5a00",
          "casperL": "#c0392b", "rulehead": "#6a4ce2", "ruleheadL": "#f2a600", "ruleheadSL": "#1aa37a", "ruleheadA": "#b5179e", "casperunc": "#0b6fa4"}
-for _f, _n, _w, _c in (("ruleheadAC", "α-shared rule head, separate clipping", "α", "#7b2cbf"),
-                       ("ruleheadB", "α-shared + CASPER-k-L on task logits", "β", "#e63946"),
-                       ("ruleheadS", "α-shared + SL on task logits", "β", "#2a9d8f"),
-                       ("ruleheadBZ", "rule head + CASPER-k-L on task logits (α=0)", "β", "#f4a261"),
-                       ("ruleheadSZ", "rule head + SL on task logits (α=0)", "β", "#8ab17d")):
-    TRAIN_LAYER[_f], FAMILY_NAME[_f], WEIGHT_NAME[_f], COLOR[_f] = "masking", _n, _w, _c
 SETTINGS = [  # (name, trained with the layer?, evaluated with it?)
     ("Inference-Only", False, True),
     ("Train-Only", True, False),

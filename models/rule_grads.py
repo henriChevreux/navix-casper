@@ -1,10 +1,7 @@
 """Gradient bookkeeping for the rule head: the rule part of the loss vs the rest, as separate gradients.
 
-Every train.py's loss_fn logs `reg_total`: the regularizer part of its loss (lambda * rule loss, the rule head's anchor and
-the optional --rule-beta term). Its gradient g_rule and that of everything else, g_task (PPO actor, critic, entropy), sum to the
-full gradient. Two uses, both off by default (they cost one more backward pass per minibatch):
-  --clip-separate  clip g_task and g_rule to --max-grad-norm separately instead of their sum jointly, so a large rule
-                   gradient cannot shrink PPO's step through the shared clipping factor.
+Every train.py's loss_fn logs `reg_total`: the regularizer part of its loss (lambda * rule loss, the rule head's anchor). Its gradient g_rule and that of everything else, g_task (PPO actor, critic, entropy), sum to the
+full gradient. One use, off by default (it costs one more backward pass per minibatch):
   --grad-probe     log, per minibatch, the interference between the two on the actor trunk (Dense_0, Dense_1):
         grad_dot_trunk       <g_task, g_rule>: its sign is the sign of the first-order change of the task loss caused by
                              a rule step (-<g_task, g_rule>): POSITIVE dot = positive interference (the rule step also
@@ -36,11 +33,6 @@ def dot(a, b):
     return sum(jnp.vdot(x, y) for x, y in zip(_leaves(a), _leaves(b)))
 
 
-def clip_global(tree, max_norm):
-    scale = jnp.minimum(1.0, max_norm / (jnp.sqrt(norm2(tree)) + 1e-6))
-    return jax.tree.map(lambda x: x * scale, tree)
-
-
 def part_grads(loss_fn, params, *args):
     """(logs, g_all, g_task, g_rule) of loss_fn(params, *args) -> (total, logs with "reg_total")."""
     (_, logs), g_all = jax.value_and_grad(loss_fn, has_aux=True)(params, *args)
@@ -60,13 +52,9 @@ def probe_logs(g_task, g_rule, g_all, max_norm):
 
 
 def step_grads(cfg, loss_fn, params, *args):
-    """(logs, grads) for one minibatch under --clip-separate / --grad-probe (plain value_and_grad when both are off)."""
-    if not (cfg.clip_separate or cfg.grad_probe):
+    """(logs, grads) for one minibatch; under --grad-probe the logs also hold the probe (grads are unchanged)."""
+    if not cfg.grad_probe:
         (_, logs), grads = jax.value_and_grad(loss_fn, has_aux=True)(params, *args)
         return logs, grads
     logs, grads, g_task, g_rule = part_grads(loss_fn, params, *args)
-    if cfg.grad_probe:
-        logs = dict(logs, **probe_logs(g_task, g_rule, grads, cfg.max_grad_norm))
-    if cfg.clip_separate:
-        grads = jax.tree.map(jnp.add, clip_global(g_task, cfg.max_grad_norm), clip_global(g_rule, cfg.max_grad_norm))
-    return logs, grads
+    return dict(logs, **probe_logs(g_task, g_rule, grads, cfg.max_grad_norm)), grads

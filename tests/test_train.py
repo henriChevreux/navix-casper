@@ -99,18 +99,3 @@ def test_part_grads_sum_to_full_gradient():
 def test_alpha_zero_has_no_rule_gradient_on_trunk():
     out = _tiny(rule_alpha=0.0, grad_probe=True)
     assert float(np.max(out["curve"]["grad_norm2_rule_trunk"])) < 1e-12  # the rule loss never reaches the trunk
-
-
-@pytest.mark.parametrize("beta_type", ["logit", "sl"])
-def test_rule_beta_runs_and_never_violates(beta_type):
-    out = _tiny(rule_alpha=0.1, rule_beta=0.1, rule_beta_type=beta_type, grad_probe=True)
-    assert float(np.max(out["curve"]["violation_rate"])) == 0.0
-    assert np.all(np.isfinite(out["curve"]["rule_beta_term"]))
-    # with beta > 0 the rule loss reaches the task logits' parameters, so the rule gradient is nonzero on them
-    assert np.all(np.isfinite(out["curve"]["grad_norm_rule"])) and float(np.max(out["curve"]["grad_norm_rule"])) > 0
-
-
-def test_clip_separate_runs_and_caps_each_part():
-    out = _tiny(clip_separate=True, grad_probe=True, max_grad_norm=1e-3)
-    assert np.all(np.isfinite(out["curve"]["critic"]))
-    assert float(np.max(out["curve"]["violation_rate"])) == 0.0
