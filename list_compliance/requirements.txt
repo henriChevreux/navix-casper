@@ -1,0 +1,10 @@
+# A venv of its own (PyTorch), next to the JAX one:  uv venv --python 3.12 .venv-lists && uv pip install --python .venv-lists -r list_compliance/requirements.txt
+torch>=2.3          # the PyPI wheel brings its CUDA libraries on Linux
+transformers>=4.45
+datasets>=2.19      # WikiText-103
+numpy
+pandas
+scipy               # tests only
+matplotlib
+pytest
+tabulate            # report.py (pandas to_markdown)

@@ -264,3 +264,9 @@ To play the same game yourself, on your own computer (it needs a display), with 
 terminal: `pip install craftax`, then `python tasks/craftax/classic/play.py`. Add `--shield` to have forbidden
 keys refused, as the layers do. Controls: w a s d move, space do, tab sleep, t r f p place, 1–6 craft.
 
+## Top-k list compliance (PyTorch)
+
+`list_compliance/` asks whether CASPER-k beats semantic loss when a model's whole raw top-k list must avoid banned options: a
+MovieLens recommender under genre filters, and a pretrained language model (default SmolLM2-360M) that must keep word lists out of
+its top-40. It is PyTorch, in a venv of its own (`.venv-lists`), and runs with the same run folders, locks and DONE markers as the
+JAX tasks. See `list_compliance/README.md`.
