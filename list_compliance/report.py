@@ -3,7 +3,8 @@
 Writes <runs>/report.md and <runs>/lm_<grid>.png. Rows are families (sl, slt, slk: semantic-loss family; casperL, hinge, casper).
   slate_*  each family at the weight with the best mean validation clean NDCG; test users reported. "vs best SL" = paired by seed
            against the best of sl / slt / slk, also chosen on validation. p = exact two-sided sign-flip test over seeds.
-  lm_*     no single weight is "best", so methods are compared at matched strictness: on each seed (= ban set) the curve
+  lm_*     (lm_*_k5 / _k20 borrow the sl and slt runs of the k40 grid with the same model and rule: SL's training does not
+           depend on k, and every run records lists of every length) no single weight is "best", so methods are compared at matched strictness: on each seed (= ban set) the curve
            (list violation -> KL) of every family is interpolated (log-log) at 3%, 1% and 0.3% of top-k lists containing a banned token.
            KL ratio = family / casperL (geometric mean over the seeds where both reach the target); p over those seeds.
 A weight at the edge of its grid is marked *: the optimum may lie outside, so add weights (METHODS=...) before reading that row.
@@ -127,11 +128,17 @@ def main():
     p.add_argument("--runs", default="runs/lists")
     a = p.parse_args()
     root, md = Path(a.runs), ["# Top-k list compliance: results\n", __doc__.split("\n\n", 1)[1]]
+    by_k = []
     for grid in sorted(x for x in root.iterdir() if x.is_dir() and x.name != "data" and x.name != "launch"):
         R = load(grid)
         if R.empty:
             continue
         cfg = json.loads(next(grid.glob("*/config.json")).read_text())
+        k40 = root / re.sub(r"_k\d+$", "_k40", grid.name)
+        if cfg["experiment"] == "lm" and k40 != grid and k40.exists():
+            B = load(k40)
+            B = B[B.fam.isin(["sl", "slt"]) & B.seed.isin(R.seed.unique()) & ~B.fam.isin(R.fam.unique())]
+            R = pd.concat([R, B], ignore_index=True)
         md.append(f"\n## {grid.name}  (k = {cfg['k']}, {R.seed.nunique()} seeds, {R.fam.nunique()} families, {len(R.groupby(['fam', 'lam']))} runs)\n")
         if cfg["experiment"] == "slate":
             t, best = slate(R, cfg["k"])
@@ -139,6 +146,12 @@ def main():
         else:
             t, raw = lm(R, cfg["k"], root / f"{grid.name}.png")
             md += [f"figure: {grid.name}.png\n", t.to_markdown(index=False), "\nall runs (means over seeds):\n", raw.to_markdown(index=False)]
+            if re.fullmatch(r"lm_groups_.*_k\d+", grid.name):
+                x = t[(t.target == "1.0%") & (t.family == "sl")]
+                if len(x):
+                    by_k.append(dict(grid=grid.name, k=cfg["k"], sl_kl_over_casperL_at_1pct=x.kl_ratio_vs_casperL.iloc[0]))
+    if by_k:
+        md += ["\n## Does the gap grow with k? (same rule and model, SL runs shared)\n", pd.DataFrame(by_k).sort_values(["grid"]).to_markdown(index=False)]
     (root / "report.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))
 
